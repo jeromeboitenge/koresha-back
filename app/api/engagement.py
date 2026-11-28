@@ -1,0 +1,412 @@
+"""Appointments, messaging, notifications, saved technicians, reviews and reports."""
+
+from datetime import timedelta
+
+from fastapi import APIRouter, HTTPException, Query, status
+from sqlalchemy import func, or_, select, update
+
+from app import schemas as s
+from app.api.public import LISTED_STATUSES
+from app.api.requests import ensure_conversation, load_request
+from app.core.deps import DB, CurrentUser, CustomerUser, parse_uuid
+from app.core.enums import (
+    ActivityTone,
+    AppointmentStatus,
+    NotificationKind,
+    RequestStatus,
+    ReviewStatus,
+    UserRole,
+)
+from app.core.security import aware, utcnow
+from app.models import (
+    Appointment,
+    Conversation,
+    Message,
+    Notification,
+    RepairRequest,
+    Report,
+    Review,
+    SavedTechnician,
+    TechnicianProfile,
+    User,
+)
+from app.services.core import (
+    is_online,
+    log_activity,
+    notify,
+    notify_admins,
+    review_out,
+    technician_card,
+)
+
+router = APIRouter(tags=["engagement"])
+
+
+# ------------------------------------------------------------------ appointments
+
+
+def _appointment_out(appt: Appointment, viewer: User) -> s.AppointmentOut:
+    req = appt.request
+    other = req.technician.user if viewer.id == req.customer_id else req.customer
+    return s.AppointmentOut(
+        id=str(appt.id),
+        request_id=str(req.id),
+        request_code=req.code,
+        title=appt.title,
+        with_name=other.name,
+        with_avatar=other.avatar_url,
+        with_initials=other.initials,
+        starts_at=appt.starts_at,
+        duration_minutes=appt.duration_minutes,
+        location=appt.location,
+        mode=appt.mode,
+        status=appt.status,
+    )
+
+
+def _check_slot(db: DB, req: RepairRequest, starts_at, duration: int, exclude=None) -> None:
+    if aware(starts_at) < utcnow() - timedelta(minutes=5):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Appointments must be in the future")
+    end = aware(starts_at) + timedelta(minutes=duration)
+    stmt = (
+        select(Appointment)
+        .join(RepairRequest, RepairRequest.id == Appointment.request_id)
+        .where(
+            RepairRequest.technician_id == req.technician_id,
+            Appointment.status == AppointmentStatus.SCHEDULED,
+            Appointment.starts_at < end,
+            Appointment.starts_at > aware(starts_at) - timedelta(hours=12),
+        )
+    )
+    for other in db.scalars(stmt).unique():
+        if other.id == exclude:
+            continue
+        if aware(other.starts_at) + timedelta(minutes=other.duration_minutes) > aware(starts_at):
+            raise HTTPException(status.HTTP_409_CONFLICT, "The technician is already booked at that time")
+
+
+@router.get("/appointments", response_model=list[s.AppointmentOut])
+def list_appointments(user: CurrentUser, db: DB):
+    stmt = select(Appointment).join(RepairRequest, RepairRequest.id == Appointment.request_id).order_by(Appointment.starts_at)
+    if user.role == UserRole.CUSTOMER:
+        stmt = stmt.where(RepairRequest.customer_id == user.id)
+    elif user.role == UserRole.TECHNICIAN:
+        stmt = stmt.join(TechnicianProfile, TechnicianProfile.id == RepairRequest.technician_id).where(TechnicianProfile.user_id == user.id)
+    return [_appointment_out(a, user) for a in db.scalars(stmt).unique().all()]
+
+
+@router.post("/requests/{request_id}/appointments", response_model=s.AppointmentOut, status_code=status.HTTP_201_CREATED)
+def create_appointment(request_id: str, data: s.AppointmentCreateIn, user: CurrentUser, db: DB):
+    req = load_request(db, request_id, user)
+    if user.role == UserRole.ADMIN:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the customer or technician can book appointments")
+    if req.status not in (RequestStatus.ACCEPTED, RequestStatus.IN_PROGRESS):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Appointments can be booked once the technician accepts the request")
+    _check_slot(db, req, data.starts_at, data.duration_minutes)
+    appt = Appointment(
+        request_id=req.id,
+        title=data.title,
+        starts_at=data.starts_at,
+        duration_minutes=data.duration_minutes,
+        location=data.location,
+        mode=data.mode or req.service_mode,
+        created_by_id=user.id,
+    )
+    db.add(appt)
+    other_id = req.customer_id if user.id != req.customer_id else req.technician.user_id
+    when = aware(data.starts_at).strftime("%a, %b %d at %H:%M UTC")
+    link = "/customer/dashboard?section=appointments" if other_id == req.customer_id else "/technician/dashboard?section=schedule"
+    notify(db, other_id, NotificationKind.APPOINTMENT, "New appointment", f"{data.title} — {when}.", link)
+    db.commit()
+    db.refresh(appt)
+    return _appointment_out(appt, user)
+
+
+@router.patch("/appointments/{appointment_id}", response_model=s.AppointmentOut)
+def update_appointment(appointment_id: str, data: s.AppointmentUpdateIn, user: CurrentUser, db: DB):
+    appt = db.get(Appointment, parse_uuid(appointment_id, "Appointment"))
+    if appt is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Appointment not found")
+    req = load_request(db, str(appt.request_id), user)
+    if appt.status != AppointmentStatus.SCHEDULED:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only scheduled appointments can be changed")
+    is_tech = req.technician.user_id == user.id
+    if data.status == AppointmentStatus.COMPLETED and not is_tech:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the technician can complete an appointment")
+    if data.starts_at is not None or data.duration_minutes is not None:
+        starts = data.starts_at or appt.starts_at
+        duration = data.duration_minutes or appt.duration_minutes
+        _check_slot(db, req, starts, duration, exclude=appt.id)
+        appt.starts_at, appt.duration_minutes = starts, duration
+        change = f"rescheduled to {aware(starts).strftime('%a, %b %d at %H:%M UTC')}"
+    else:
+        change = ""
+    if data.status is not None:
+        appt.status = data.status
+        change = data.status.value
+    if not change:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Nothing to update")
+    other_id = req.customer_id if is_tech else req.technician.user_id
+    link = "/customer/dashboard?section=appointments" if is_tech else "/technician/dashboard?section=schedule"
+    notify(db, other_id, NotificationKind.APPOINTMENT, f"Appointment {change.split(' ')[0]}", f"{user.name}: {appt.title} {change}.", link)
+    db.commit()
+    db.refresh(appt)
+    return _appointment_out(appt, user)
+
+
+# --------------------------------------------------------------------- messaging
+
+
+def _conversation_for(db: DB, conversation_id: str, user: User) -> Conversation:
+    conv = db.get(Conversation, parse_uuid(conversation_id, "Conversation"))
+    if conv is None or user.id not in (conv.customer_id, conv.technician_user_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found")
+    return conv
+
+
+def _conversation_out(db: DB, conv: Conversation, user: User) -> s.ConversationOut:
+    other = conv.technician_user if user.id == conv.customer_id else conv.customer
+    unread = db.scalar(
+        select(func.count(Message.id)).where(Message.conversation_id == conv.id, Message.sender_id != user.id, Message.read_at.is_(None))
+    )
+    last = db.scalar(select(Message.body).where(Message.conversation_id == conv.id).order_by(Message.created_at.desc()).limit(1))
+    subtitle = (
+        f"{conv.request.device} · {conv.request.code}"
+        if conv.request
+        else ("Technician" if other.role == UserRole.TECHNICIAN else "Customer")
+    )
+    return s.ConversationOut(
+        id=str(conv.id),
+        name=other.name,
+        avatar=other.avatar_url,
+        initials=other.initials,
+        subtitle=subtitle,
+        online=is_online(other),
+        unread=unread or 0,
+        last_message_at=conv.last_message_at,
+        request_id=str(conv.request_id) if conv.request_id else None,
+        request_code=conv.request.code if conv.request else None,
+        last_message=last,
+    )
+
+
+@router.get("/conversations", response_model=list[s.ConversationOut])
+def list_conversations(user: CurrentUser, db: DB):
+    rows = (
+        db.scalars(
+            select(Conversation)
+            .where(or_(Conversation.customer_id == user.id, Conversation.technician_user_id == user.id))
+            .order_by(Conversation.last_message_at.desc())
+        )
+        .unique()
+        .all()
+    )
+    return [_conversation_out(db, c, user) for c in rows]
+
+
+@router.post("/conversations", response_model=s.ConversationOut)
+def start_conversation(data: s.ConversationStartIn, user: CurrentUser, db: DB):
+    if data.request_id:
+        req = load_request(db, data.request_id, user)
+        if user.role == UserRole.ADMIN:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Administrators cannot join repair conversations")
+        conv = ensure_conversation(db, req)
+    elif data.technician_id and user.role == UserRole.CUSTOMER:
+        tech = db.scalar(select(TechnicianProfile).where(TechnicianProfile.slug == data.technician_id))
+        if tech is None or tech.verification_status not in LISTED_STATUSES:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
+        conv = db.scalar(
+            select(Conversation).where(
+                Conversation.customer_id == user.id, Conversation.technician_user_id == tech.user_id, Conversation.request_id.is_(None)
+            )
+        )
+        if conv is None:
+            conv = Conversation(customer_id=user.id, technician_user_id=tech.user_id)
+            db.add(conv)
+    else:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Provide a request or technician to message")
+    db.commit()
+    db.refresh(conv)
+    return _conversation_out(db, conv, user)
+
+
+@router.get("/conversations/{conversation_id}/messages", response_model=list[s.MessageOut])
+def list_messages(conversation_id: str, user: CurrentUser, db: DB, limit: int = Query(default=200, ge=1, le=500)):
+    conv = _conversation_for(db, conversation_id, user)
+    db.execute(
+        update(Message)
+        .where(Message.conversation_id == conv.id, Message.sender_id != user.id, Message.read_at.is_(None))
+        .values(read_at=utcnow())
+    )
+    db.commit()
+    rows = db.scalars(select(Message).where(Message.conversation_id == conv.id).order_by(Message.created_at.desc()).limit(limit)).all()
+    return [
+        s.MessageOut(id=str(m.id), sender_id=str(m.sender_id), mine=m.sender_id == user.id, body=m.body, created_at=m.created_at)
+        for m in reversed(rows)
+    ]
+
+
+@router.post("/conversations/{conversation_id}/messages", response_model=s.MessageOut, status_code=status.HTTP_201_CREATED)
+def send_message(conversation_id: str, data: s.MessageCreateIn, user: CurrentUser, db: DB):
+    conv = _conversation_for(db, conversation_id, user)
+    body = data.body.strip()
+    if not body:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Message cannot be empty")
+    msg = Message(conversation_id=conv.id, sender_id=user.id, body=body)
+    db.add(msg)
+    conv.last_message_at = utcnow()
+    recipient = conv.technician_user_id if user.id == conv.customer_id else conv.customer_id
+    # Collapse chat notifications: only notify if the recipient has no unread message notification from this thread.
+    link = ("/technician/dashboard" if recipient == conv.technician_user_id else "/customer/dashboard") + "?section=messages"
+    existing = db.scalar(
+        select(Notification.id).where(
+            Notification.user_id == recipient,
+            Notification.kind == NotificationKind.MESSAGE,
+            Notification.read_at.is_(None),
+            Notification.title == f"New message from {user.first_name}",
+        )
+    )
+    if existing is None:
+        notify(db, recipient, NotificationKind.MESSAGE, f"New message from {user.first_name}", f"“{body[:140]}”", link)
+    db.commit()
+    db.refresh(msg)
+    return s.MessageOut(id=str(msg.id), sender_id=str(user.id), mine=True, body=msg.body, created_at=msg.created_at)
+
+
+# ----------------------------------------------------------------- notifications
+
+
+@router.get("/notifications", response_model=list[s.NotificationOut])
+def list_notifications(user: CurrentUser, db: DB, limit: int = Query(default=30, ge=1, le=100)):
+    rows = db.scalars(
+        select(Notification).where(Notification.user_id == user.id).order_by(Notification.created_at.desc()).limit(limit)
+    ).all()
+    return [
+        s.NotificationOut(
+            id=str(n.id), kind=n.kind, title=n.title, detail=n.detail, link=n.link, unread=n.read_at is None, created_at=n.created_at
+        )
+        for n in rows
+    ]
+
+
+@router.post("/notifications/read-all", response_model=s.Ok)
+def read_all_notifications(user: CurrentUser, db: DB):
+    db.execute(update(Notification).where(Notification.user_id == user.id, Notification.read_at.is_(None)).values(read_at=utcnow()))
+    db.commit()
+    return s.Ok(message="All notifications marked as read")
+
+
+@router.post("/notifications/{notification_id}/read", response_model=s.Ok)
+def read_notification(notification_id: str, user: CurrentUser, db: DB):
+    n = db.get(Notification, parse_uuid(notification_id, "Notification"))
+    if n is None or n.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Notification not found")
+    n.read_at = n.read_at or utcnow()
+    db.commit()
+    return s.Ok(message="Notification marked as read")
+
+
+# ------------------------------------------------------------- saved technicians
+
+
+def _tech_by_slug(db: DB, slug: str) -> TechnicianProfile:
+    tech = db.scalar(select(TechnicianProfile).where(TechnicianProfile.slug == slug))
+    if tech is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
+    return tech
+
+
+@router.get("/saved-technicians", response_model=list[s.TechnicianCardOut])
+def list_saved(user: CustomerUser, db: DB):
+    rows = (
+        db.scalars(
+            select(TechnicianProfile)
+            .join(SavedTechnician, SavedTechnician.technician_id == TechnicianProfile.id)
+            .where(SavedTechnician.customer_id == user.id, TechnicianProfile.verification_status.in_(LISTED_STATUSES))
+            .order_by(SavedTechnician.created_at.desc())
+        )
+        .unique()
+        .all()
+    )
+    return [technician_card(t) for t in rows]
+
+
+@router.put("/saved-technicians/{slug}", response_model=s.Ok)
+def save_technician(slug: str, user: CustomerUser, db: DB):
+    tech = _tech_by_slug(db, slug)
+    exists = db.scalar(select(SavedTechnician.id).where(SavedTechnician.customer_id == user.id, SavedTechnician.technician_id == tech.id))
+    if not exists:
+        db.add(SavedTechnician(customer_id=user.id, technician_id=tech.id))
+        db.commit()
+    return s.Ok(message="Saved")
+
+
+@router.delete("/saved-technicians/{slug}", response_model=s.Ok)
+def unsave_technician(slug: str, user: CustomerUser, db: DB):
+    tech = _tech_by_slug(db, slug)
+    row = db.scalar(select(SavedTechnician).where(SavedTechnician.customer_id == user.id, SavedTechnician.technician_id == tech.id))
+    if row:
+        db.delete(row)
+        db.commit()
+    return s.Ok(message="Removed")
+
+
+# ----------------------------------------------------------------------- reviews
+
+
+@router.get("/reviews/mine", response_model=list[s.ReviewOut])
+def my_reviews(user: CurrentUser, db: DB):
+    stmt = select(Review).order_by(Review.created_at.desc())
+    if user.role == UserRole.CUSTOMER:
+        stmt = stmt.where(Review.customer_id == user.id)
+    elif user.role == UserRole.TECHNICIAN:
+        stmt = stmt.join(TechnicianProfile, TechnicianProfile.id == Review.technician_id).where(
+            TechnicianProfile.user_id == user.id, Review.status != ReviewStatus.HIDDEN
+        )
+    else:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Use the moderation queue")
+    return [review_out(r) for r in db.scalars(stmt).unique().all()]
+
+
+def _own_received_review(db: DB, review_id: str, user: User) -> Review:
+    review = db.get(Review, parse_uuid(review_id, "Review"))
+    if review is None or review.technician.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Review not found")
+    return review
+
+
+@router.post("/reviews/{review_id}/reply", response_model=s.ReviewOut)
+def reply_to_review(review_id: str, data: s.ReplyIn, user: CurrentUser, db: DB):
+    review = _own_received_review(db, review_id, user)
+    review.reply = data.reply.strip()
+    review.replied_at = utcnow()
+    notify(db, review.customer_id, NotificationKind.REVIEW, f"{user.name} replied to your review", review.reply[:200])
+    db.commit()
+    db.refresh(review)
+    return review_out(review)
+
+
+@router.post("/reviews/{review_id}/flag", response_model=s.Ok)
+def flag_review(review_id: str, data: s.FlagIn, user: CurrentUser, db: DB):
+    review = _own_received_review(db, review_id, user)
+    if review.status == ReviewStatus.VISIBLE:
+        review.status = ReviewStatus.FLAGGED
+        review.flag_reason = data.reason
+        log_activity(db, "review.flagged", "Review flagged", f"{user.name} flagged a review: {data.reason}", ActivityTone.RED, user.id)
+        notify_admins(
+            db, NotificationKind.SYSTEM, "Flagged review", f"Review on {user.name}: {data.reason}", "/admin/dashboard?section=moderation"
+        )
+        db.commit()
+    return s.Ok(message="Review sent to moderation")
+
+
+@router.post("/reports", response_model=s.Ok, status_code=status.HTTP_201_CREATED)
+def create_report(data: s.ReportIn, user: CurrentUser, db: DB):
+    request_id = None
+    if data.request_id:
+        request_id = load_request(db, data.request_id, user).id
+    db.add(Report(reporter_id=user.id, target=data.target, reason=data.reason, details=data.details, request_id=request_id))
+    log_activity(db, "report.created", "Report submitted", f"{user.name} reported {data.target}: {data.reason}", ActivityTone.RED, user.id)
+    notify_admins(db, NotificationKind.SYSTEM, "New report", f"{user.name}: {data.reason}", "/admin/dashboard?section=moderation")
+    db.commit()
+    return s.Ok(message="Thanks — our trust & safety team will review this report.")
