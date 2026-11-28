@@ -1,0 +1,371 @@
+from datetime import timedelta
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query, status
+from sqlalchemy import func, or_, select, update
+
+from app import schemas as s
+from app.core.deps import DB, AdminUser, parse_uuid
+from app.core.enums import (
+    AccountStatus,
+    ActivityTone,
+    NotificationKind,
+    ReportStatus,
+    RequestStatus,
+    ReviewStatus,
+    UserRole,
+    VerificationStatus,
+)
+from app.core.security import aware, utcnow
+from app.models import (
+    ActivityEvent,
+    RepairRequest,
+    Report,
+    Review,
+    ServiceCategory,
+    TechnicianProfile,
+    User,
+    UserSession,
+)
+from app.services.core import dollars, log_activity, notify, recalculate_rating
+
+router = APIRouter(prefix="/admin", tags=["administration"])
+
+
+def _month_start(dt, back: int = 0):
+    year, month = dt.year, dt.month - back
+    while month <= 0:
+        month += 12
+        year -= 1
+    return dt.replace(year=year, month=month, day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+@router.get("/stats", response_model=s.AdminStatsOut)
+def stats(_: AdminUser, db: DB):
+    now = utcnow()
+    month = _month_start(now)
+    count = lambda stmt: db.scalar(stmt) or 0  # noqa: E731
+
+    customers = count(select(func.count(User.id)).where(User.role == UserRole.CUSTOMER))
+    new_customers = count(select(func.count(User.id)).where(User.role == UserRole.CUSTOMER, User.created_at >= month))
+    techs = db.scalars(select(TechnicianProfile)).all()
+    verified = [t for t in techs if t.verification_status == VerificationStatus.VERIFIED and t.user.status == AccountStatus.ACTIVE]
+    pending = [t for t in techs if t.verification_status == VerificationStatus.PENDING]
+
+    requests = db.execute(
+        select(RepairRequest.created_at, RepairRequest.status, RepairRequest.estimate_cents, RepairRequest.category_slug)
+    ).all()
+    total = len(requests)
+    completed = [r for r in requests if r.status == RequestStatus.COMPLETED]
+    closed = [r for r in requests if r.status in (RequestStatus.COMPLETED, RequestStatus.CANCELLED, RequestStatus.DECLINED)]
+
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    weekly, previous_week = [], 0
+    for i in range(6, -1, -1):
+        day = today - timedelta(days=i)
+        n = sum(1 for r in requests if day <= aware(r.created_at) < day + timedelta(days=1))
+        weekly.append(s.SeriesPoint(label=day.strftime("%a"), value=n))
+    previous_week = sum(1 for r in requests if today - timedelta(days=13) <= aware(r.created_at) < today - timedelta(days=6))
+    this_week = sum(p.value for p in weekly)
+    change = ((this_week - previous_week) / previous_week * 100) if previous_week else 0.0
+
+    monthly = []
+    for back in range(5, -1, -1):
+        start = _month_start(now, back)
+        end = _month_start(now, back - 1) if back else now + timedelta(days=1)
+        in_month = [r for r in requests if start <= aware(r.created_at) < end]
+        revenue = sum(r.estimate_cents for r in in_month if r.status == RequestStatus.COMPLETED)
+        monthly.append(s.SeriesPoint(label=start.strftime("%b"), value=len(in_month), secondary=dollars(revenue)))
+
+    names = dict(db.execute(select(ServiceCategory.slug, ServiceCategory.short_name)).all())
+    by_cat: dict[str, int] = {}
+    for r in requests:
+        by_cat[r.category_slug] = by_cat.get(r.category_slug, 0) + 1
+    distribution = [
+        s.CategoryShare(category=k, label=names.get(k, k), requests=v) for k, v in sorted(by_cat.items(), key=lambda kv: -kv[1])
+    ]
+
+    open_moderation = count(select(func.count(Review.id)).where(Review.status == ReviewStatus.FLAGGED)) + count(
+        select(func.count(Report.id)).where(Report.status == ReportStatus.OPEN)
+    )
+    listed = [t for t in techs if t.user.status == AccountStatus.ACTIVE and t.verification_status != VerificationStatus.REJECTED]
+    return s.AdminStatsOut(
+        total_customers=customers,
+        customers_this_month=new_customers,
+        active_technicians=len(verified),
+        technician_cities=len({t.user.city for t in verified if t.user.city}),
+        total_requests=total,
+        requests_this_month=sum(1 for r in requests if aware(r.created_at) >= month),
+        completed_requests=len(completed),
+        completion_rate=round(len(completed) / len(closed) * 100, 1) if closed else 0.0,
+        pending_verifications=len(pending),
+        verified_technicians=len(verified),
+        verified_share=round(len(verified) / len(listed) * 100, 1) if listed else 0.0,
+        open_moderation=open_moderation,
+        gross_volume=dollars(sum(r.estimate_cents for r in completed)),
+        weekly_volume=weekly,
+        weekly_change=round(change, 1),
+        monthly_growth=monthly,
+        category_distribution=distribution,
+    )
+
+
+@router.get("/users", response_model=s.Page[s.AdminUserOut])
+def list_users(
+    _: AdminUser,
+    db: DB,
+    q: str | None = Query(default=None, max_length=120),
+    role: UserRole | None = None,
+    status_filter: AccountStatus | None = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    stmt = select(User)
+    if q and q.strip():
+        like = f"%{q.strip().lower()}%"
+        stmt = stmt.where(
+            or_(
+                func.lower(User.first_name + " " + User.last_name).like(like),
+                func.lower(User.email).like(like),
+                func.lower(func.coalesce(User.city, "")).like(like),
+            )
+        )
+    if role:
+        stmt = stmt.where(User.role == role)
+    if status_filter:
+        stmt = stmt.where(User.status == status_filter)
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    users = db.scalars(stmt.order_by(User.created_at.desc()).limit(limit).offset(offset)).unique().all()
+
+    ids = [u.id for u in users]
+    customer_counts = dict(
+        db.execute(
+            select(RepairRequest.customer_id, func.count()).where(RepairRequest.customer_id.in_(ids)).group_by(RepairRequest.customer_id)
+        ).all()
+    )
+    items = []
+    for u in users:
+        tech = u.technician
+        if u.role == UserRole.TECHNICIAN and tech:
+            verification, n = tech.verification_status, tech.completed_jobs
+        else:
+            verification, n = VerificationStatus.VERIFIED, customer_counts.get(u.id, 0)
+        items.append(
+            s.AdminUserOut(
+                id=str(u.id),
+                name=u.name,
+                initials=u.initials,
+                email=u.email,
+                role=u.role,
+                location=u.city or "—",
+                joined=u.created_at,
+                verification=verification,
+                status=u.status,
+                requests=n,
+                technician_slug=tech.slug if tech else None,
+            )
+        )
+    return s.Page(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.patch("/users/{user_id}/status", response_model=s.Ok)
+def set_user_status(user_id: str, data: s.AccountStatusIn, admin: AdminUser, db: DB):
+    user = db.get(User, parse_uuid(user_id, "User"))
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    if user.id == admin.id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "You cannot change your own account status")
+    if user.role == UserRole.ADMIN:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Administrator accounts cannot be suspended here")
+    user.status = data.status
+    user.status_reason = data.reason
+    if data.status == AccountStatus.SUSPENDED:
+        db.execute(update(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None)).values(revoked_at=utcnow()))
+    verb = "suspended" if data.status == AccountStatus.SUSPENDED else "reactivated"
+    log_activity(
+        db,
+        f"user.{verb}",
+        f"Account {verb}",
+        f"{admin.name} {verb} {user.name}: {data.reason}",
+        ActivityTone.RED if verb == "suspended" else ActivityTone.GREEN,
+        admin.id,
+    )
+    db.commit()
+    return s.Ok(message=f"{user.name} {verb}")
+
+
+def _verification_out(t: TechnicianProfile) -> s.VerificationOut:
+    return s.VerificationOut(
+        id=str(t.id),
+        user_id=str(t.user_id),
+        technician_slug=t.slug,
+        name=t.user.name,
+        initials=t.user.initials,
+        email=t.user.email,
+        avatar=t.user.avatar_url,
+        location=t.user.city or "—",
+        specialty=t.specialization or ", ".join(t.category_slugs or []),
+        experience_years=t.years_experience,
+        submitted_at=t.verification_submitted_at,
+        documents=list(t.verification_documents or []),
+        note=t.verification_note,
+        checks=list(t.verification_checks or []),
+        status=t.verification_status,
+    )
+
+
+@router.get("/verifications", response_model=list[s.VerificationOut])
+def verifications(_: AdminUser, db: DB, state: Literal["pending", "verified", "rejected", "all"] = "pending"):
+    stmt = select(TechnicianProfile).order_by(TechnicianProfile.verification_submitted_at.desc().nulls_last())
+    if state != "all":
+        stmt = stmt.where(TechnicianProfile.verification_status == VerificationStatus(state))
+    return [_verification_out(t) for t in db.scalars(stmt).unique().all()]
+
+
+@router.post("/verifications/{profile_id}", response_model=s.VerificationOut)
+def decide_verification(profile_id: str, data: s.VerificationDecisionIn, admin: AdminUser, db: DB):
+    tech = db.get(TechnicianProfile, parse_uuid(profile_id, "Technician"))
+    if tech is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
+    new = VerificationStatus(data.status)
+    tech.verification_status = new
+    if data.note:
+        tech.verification_note = data.note
+    if new == VerificationStatus.VERIFIED:
+        tech.verified_at = utcnow()
+        tech.verification_checks = [{**c, "passed": True} for c in tech.verification_checks or []]
+        title, detail, tone = "Technician verified", f"{tech.user.name} passed verification.", ActivityTone.GREEN
+        user_msg = "You're verified! Your profile is now live in the marketplace."
+    elif new == VerificationStatus.REJECTED:
+        title, detail, tone = "Verification rejected", f"{tech.user.name}: {data.note or 'requirements not met'}.", ActivityTone.RED
+        user_msg = f"Your verification was not approved. {data.note or ''}".strip()
+    else:
+        tech.verified_at = None
+        title, detail, tone = "Verification reopened", f"{tech.user.name} moved back to review.", ActivityTone.AMBER
+        user_msg = "Your verification is being reviewed again."
+    notify(db, tech.user_id, NotificationKind.VERIFICATION, title, user_msg, "/technician/dashboard")
+    log_activity(db, f"verification.{new.value}", title, detail, tone, admin.id)
+    db.commit()
+    db.refresh(tech)
+    return _verification_out(tech)
+
+
+@router.get("/requests", response_model=s.Page[s.AdminRequestOut])
+def list_requests(
+    _: AdminUser,
+    db: DB,
+    status_filter: RequestStatus | None = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    stmt = select(RepairRequest)
+    if status_filter:
+        stmt = stmt.where(RepairRequest.status == status_filter)
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.order_by(RepairRequest.created_at.desc()).limit(limit).offset(offset)).unique().all()
+    items = [
+        s.AdminRequestOut(
+            id=str(r.id),
+            code=r.code,
+            customer=r.customer.name,
+            technician=r.technician.user.name,
+            device=r.device,
+            category=r.category_slug,
+            city=r.location,
+            created_at=r.created_at,
+            amount=dollars(r.estimate_cents),
+            status=r.status,
+        )
+        for r in rows
+    ]
+    return s.Page(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.get("/moderation", response_model=list[s.ModerationItemOut])
+def moderation_queue(_: AdminUser, db: DB):
+    items = [
+        s.ModerationItemOut(
+            id=f"review:{r.id}",
+            kind="review",
+            author=r.customer.name,
+            target=r.technician.user.name,
+            rating=r.rating,
+            reason=f"Flagged: {r.flag_reason or 'needs review'}",
+            excerpt=r.comment,
+            created_at=r.updated_at,
+        )
+        for r in db.scalars(select(Review).where(Review.status == ReviewStatus.FLAGGED)).unique().all()
+    ] + [
+        s.ModerationItemOut(
+            id=f"report:{r.id}",
+            kind="report",
+            author=r.reporter.name,
+            target=r.target,
+            rating=None,
+            reason=r.reason,
+            excerpt=r.details,
+            created_at=r.created_at,
+        )
+        for r in db.scalars(select(Report).where(Report.status == ReportStatus.OPEN)).unique().all()
+    ]
+    return sorted(items, key=lambda i: aware(i.created_at), reverse=True)
+
+
+@router.post("/moderation/{item_id}", response_model=s.Ok)
+def moderate(item_id: str, data: s.ModerationActionIn, admin: AdminUser, db: DB):
+    kind, _, raw_id = item_id.partition(":")
+    if kind == "review":
+        review = db.get(Review, parse_uuid(raw_id, "Review"))
+        if review is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Review not found")
+        if data.action not in ("approve", "hide"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Reviews can be approved or hidden")
+        review.status = ReviewStatus.VISIBLE if data.action == "approve" else ReviewStatus.HIDDEN
+        db.flush()
+        recalculate_rating(db, review.technician)
+        message = "Review restored" if data.action == "approve" else "Review hidden from the profile"
+        log_activity(
+            db,
+            f"review.{data.action}",
+            "Review moderated",
+            f"{admin.name}: {message.lower()} on {review.technician.user.name}.",
+            ActivityTone.BRAND,
+            admin.id,
+        )
+    elif kind == "report":
+        report = db.get(Report, parse_uuid(raw_id, "Report"))
+        if report is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Report not found")
+        if data.action not in ("resolve", "dismiss"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Reports can be resolved or dismissed")
+        report.status = ReportStatus.RESOLVED if data.action == "resolve" else ReportStatus.DISMISSED
+        report.resolution = data.note
+        notify(
+            db,
+            report.reporter_id,
+            NotificationKind.SYSTEM,
+            f"Report {report.status.value}",
+            data.note or f"Your report about {report.target} was {report.status.value}.",
+        )
+        message = f"Report {report.status.value}"
+        log_activity(
+            db,
+            f"report.{report.status.value}",
+            message,
+            f"{admin.name} {report.status.value} a report on {report.target}.",
+            ActivityTone.GREEN,
+            admin.id,
+        )
+    else:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Moderation item not found")
+    db.commit()
+    return s.Ok(message=message)
+
+
+@router.get("/activity", response_model=list[s.ActivityOut])
+def activity(_: AdminUser, db: DB, limit: int = Query(default=50, ge=1, le=200)):
+    rows = db.scalars(select(ActivityEvent).order_by(ActivityEvent.created_at.desc()).limit(limit)).all()
+    return [
+        s.ActivityOut(id=str(a.id), action=a.action, title=a.title, detail=a.detail, tone=a.tone.value, created_at=a.created_at)
+        for a in rows
+    ]
