@@ -1,0 +1,339 @@
+import logging
+import re
+import uuid
+from datetime import timedelta
+
+from fastapi import APIRouter, HTTPException, Request, Response, status
+from sqlalchemy import select, update
+
+from app import schemas as s
+from app.core.config import get_settings
+from app.core.deps import DB, CurrentUser, parse_uuid
+from app.core.enums import (
+    AccountStatus,
+    ActivityTone,
+    NotificationKind,
+    UserRole,
+    VerificationStatus,
+)
+from app.core.ratelimit import limiter
+from app.core.security import (
+    aware,
+    create_access_token,
+    hash_password,
+    hash_token,
+    needs_rehash,
+    new_opaque_token,
+    utcnow,
+    verify_password,
+)
+from app.models import PasswordResetToken, RefreshToken, TechnicianProfile, User, UserSession
+from app.services.core import log_activity, notify_admins, user_out
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+log = logging.getLogger("koresha.auth")
+
+REFRESH_COOKIE = "koresha_refresh"
+CLIENT_HEADER = "x-koresha-client"
+SHORT_SESSION = timedelta(hours=12)
+# Two tabs refreshing at once both present the same cookie; tolerate that briefly before treating it as theft.
+REUSE_GRACE = timedelta(seconds=30)
+
+
+def _cookie_path() -> str:
+    return f"{get_settings().api_v1_prefix}/auth"
+
+
+def _require_client_header(request: Request) -> None:
+    # Cookie-authenticated endpoints require a custom header, which forces a CORS preflight
+    # and blocks cross-site form posts (CSRF) even if SameSite is relaxed.
+    if request.headers.get(CLIENT_HEADER) != "web":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Missing client header")
+
+
+def _set_refresh_cookie(response: Response, token: str, persistent: bool) -> None:
+    settings = get_settings()
+    response.set_cookie(
+        REFRESH_COOKIE,
+        token,
+        max_age=settings.refresh_token_days * 86400 if persistent else None,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite=settings.cookie_samesite,
+        path=_cookie_path(),
+    )
+
+
+def _clear_refresh_cookie(response: Response) -> None:
+    settings = get_settings()
+    response.delete_cookie(
+        REFRESH_COOKIE, path=_cookie_path(), secure=settings.cookie_secure, httponly=True, samesite=settings.cookie_samesite
+    )
+
+
+def _issue(db: DB, request: Request, response: Response, user: User, persistent: bool = True) -> s.AuthOut:
+    settings = get_settings()
+    lifetime = timedelta(days=settings.refresh_token_days) if persistent else SHORT_SESSION
+    session = UserSession(
+        user_id=user.id,
+        user_agent=(request.headers.get("user-agent") or "")[:500] or None,
+        ip_address=request.client.host if request.client else None,
+        expires_at=utcnow() + lifetime,
+    )
+    db.add(session)
+    db.flush()
+    refresh = new_opaque_token()
+    db.add(RefreshToken(session_id=session.id, token_hash=hash_token(refresh), expires_at=session.expires_at))
+    user.last_seen_at = utcnow()
+    db.commit()
+    _set_refresh_cookie(response, refresh, persistent)
+    return s.AuthOut(
+        user=user_out(user),
+        access_token=create_access_token(user.id, user.role.value, session.id),
+        expires_in=settings.access_token_minutes * 60,
+    )
+
+
+def _unique_slug(db: DB, name: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "technician"
+    slug, n = base, 2
+    while db.scalar(select(TechnicianProfile.id).where(TechnicianProfile.slug == slug)):
+        slug, n = f"{base}-{n}", n + 1
+    return slug
+
+
+@router.post("/register", response_model=s.AuthOut, status_code=status.HTTP_201_CREATED)
+@limiter.limit("10/hour")
+def register(request: Request, response: Response, data: s.RegisterIn, db: DB):
+    if db.scalar(select(User.id).where(User.email == data.email)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
+    first, _, last = data.full_name.partition(" ")
+    is_tech = data.role == "technician"
+    if is_tech:
+        missing = [f for f, v in (("city", data.city), ("phone", data.phone), ("specialties", data.specialties)) if not v]
+        if missing or data.experience_years is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Technicians must provide city, phone, specialties and experience")
+    user = User(
+        email=data.email,
+        password_hash=hash_password(data.password),
+        first_name=first.strip(),
+        last_name=last.strip(),
+        phone=data.phone,
+        city=data.city,
+        role=UserRole.TECHNICIAN if is_tech else UserRole.CUSTOMER,
+        preferences={"requestUpdates": True, "messages": True, "reminders": True, "marketing": False},
+    )
+    db.add(user)
+    db.flush()
+    if is_tech:
+        profile = TechnicianProfile(
+            user_id=user.id,
+            slug=_unique_slug(db, data.full_name),
+            bio=data.bio or "",
+            years_experience=data.experience_years or 0,
+            category_slugs=data.specialties,
+            service_modes=["In-shop"],
+            languages=["English"],
+            verification_status=VerificationStatus.PENDING,
+            verification_submitted_at=utcnow(),
+            verification_note=data.bio,
+            verification_checks=[
+                {"label": "Identity match", "passed": False},
+                {"label": "Background check", "passed": False},
+                {"label": "Certification verified", "passed": False},
+            ],
+        )
+        db.add(profile)
+        log_activity(
+            db,
+            "verification.requested",
+            "Verification requested",
+            f"{user.name} applied to join as a technician.",
+            ActivityTone.AMBER,
+            user.id,
+        )
+        notify_admins(
+            db,
+            NotificationKind.VERIFICATION,
+            "New technician application",
+            f"{user.name} ({data.city}) is waiting for verification.",
+            "/admin/dashboard?section=verifications",
+        )
+    else:
+        log_activity(db, "user.registered", "New customer", f"{user.name} created a customer account.", ActivityTone.BRAND, user.id)
+    db.flush()
+    db.refresh(user)
+    return _issue(db, request, response, user)
+
+
+@router.post("/login", response_model=s.AuthOut)
+@limiter.limit("10/minute")
+def login(request: Request, response: Response, data: s.LoginIn, db: DB):
+    user = db.scalar(select(User).where(User.email == data.email))
+    if not verify_password(data.password, user.password_hash if user else None) or user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
+    if user.status != AccountStatus.ACTIVE:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "This account is suspended. Contact support for help.")
+    if needs_rehash(user.password_hash):
+        user.password_hash = hash_password(data.password)
+    return _issue(db, request, response, user, persistent=data.remember_me)
+
+
+@router.post("/refresh", response_model=s.AuthOut)
+@limiter.limit("60/minute")
+def refresh(request: Request, response: Response, db: DB):
+    _require_client_header(request)
+    raw = request.cookies.get(REFRESH_COOKIE)
+    if not raw:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "No active session")
+    token = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_token(raw)))
+    session = db.get(UserSession, token.session_id) if token else None
+    now = utcnow()
+    if token is None or session is None or session.revoked_at is not None or aware(token.expires_at) < now:
+        _clear_refresh_cookie(response)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired")
+    if token.consumed_at is not None and now - aware(token.consumed_at) > REUSE_GRACE:
+        # A rotated token was replayed: assume theft and end the whole session.
+        session.revoked_at = now
+        db.commit()
+        _clear_refresh_cookie(response)
+        log.warning("Refresh token reuse detected for session %s", session.id)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired")
+    user = db.get(User, session.user_id)
+    if user is None or user.status != AccountStatus.ACTIVE:
+        session.revoked_at = now
+        db.commit()
+        _clear_refresh_cookie(response)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired")
+
+    token.consumed_at = now
+    session.last_used_at = now
+    new_raw = new_opaque_token()
+    db.add(RefreshToken(session_id=session.id, token_hash=hash_token(new_raw), expires_at=session.expires_at))
+    user.last_seen_at = now
+    db.commit()
+    persistent = aware(session.expires_at) - aware(session.created_at) > SHORT_SESSION
+    _set_refresh_cookie(response, new_raw, persistent)
+    settings = get_settings()
+    return s.AuthOut(
+        user=user_out(user),
+        access_token=create_access_token(user.id, user.role.value, session.id),
+        expires_in=settings.access_token_minutes * 60,
+    )
+
+
+@router.post("/logout", response_model=s.Ok)
+def logout(request: Request, response: Response, db: DB):
+    _require_client_header(request)
+    raw = request.cookies.get(REFRESH_COOKIE)
+    if raw:
+        token = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_token(raw)))
+        if token:
+            session = db.get(UserSession, token.session_id)
+            if session and session.revoked_at is None:
+                session.revoked_at = utcnow()
+                db.commit()
+    _clear_refresh_cookie(response)
+    return s.Ok(message="Signed out")
+
+
+@router.get("/me", response_model=s.UserOut)
+def me(user: CurrentUser):
+    return user_out(user)
+
+
+@router.post("/password/forgot", response_model=s.ForgotPasswordOut)
+@limiter.limit("5/hour")
+def forgot_password(request: Request, data: s.ForgotPasswordIn, db: DB):
+    message = "If an account exists for that email, a reset link is on its way."
+    user = db.scalar(select(User).where(User.email == data.email))
+    if user is None or user.status != AccountStatus.ACTIVE:
+        return s.ForgotPasswordOut(message=message)
+    raw = new_opaque_token()
+    db.add(PasswordResetToken(user_id=user.id, token_hash=hash_token(raw), expires_at=utcnow() + timedelta(hours=1)))
+    db.commit()
+    # No mail transport is configured; the link is logged for operators. Wire SMTP here in production.
+    log.info("Password reset requested for user %s", user.id)
+    settings = get_settings()
+    return s.ForgotPasswordOut(message=message, dev_token=raw if settings.allow_dev_tokens else None)
+
+
+@router.post("/password/reset", response_model=s.Ok)
+@limiter.limit("10/hour")
+def reset_password(request: Request, data: s.ResetPasswordIn, db: DB):
+    token = db.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == hash_token(data.token)))
+    now = utcnow()
+    if token is None or token.used_at is not None or aware(token.expires_at) < now:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This reset link is invalid or has expired")
+    user = db.get(User, token.user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This reset link is invalid or has expired")
+    user.password_hash = hash_password(data.new_password)
+    token.used_at = now
+    db.execute(update(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None)).values(revoked_at=now))
+    db.commit()
+    return s.Ok(message="Password updated. You can now sign in.")
+
+
+@router.post("/password/change", response_model=s.Ok)
+@limiter.limit("10/hour")
+def change_password(request: Request, data: s.ChangePasswordIn, user: CurrentUser, db: DB):
+    if not verify_password(data.current_password, user.password_hash):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Current password is incorrect")
+    user.password_hash = hash_password(data.new_password)
+    current: uuid.UUID = request.state.session_id
+    db.execute(
+        update(UserSession)
+        .where(UserSession.user_id == user.id, UserSession.id != current, UserSession.revoked_at.is_(None))
+        .values(revoked_at=utcnow())
+    )
+    db.commit()
+    return s.Ok(message="Password changed. Other devices have been signed out.")
+
+
+def _device_label(agent: str | None) -> str:
+    if not agent:
+        return "Unknown device"
+    agent_l = agent.lower()
+    browser = next(
+        (b for k, b in (("edg", "Edge"), ("chrome", "Chrome"), ("firefox", "Firefox"), ("safari", "Safari")) if k in agent_l), "Browser"
+    )
+    os = next(
+        (
+            o
+            for k, o in (("iphone", "iPhone"), ("android", "Android"), ("mac os", "macOS"), ("windows", "Windows"), ("linux", "Linux"))
+            if k in agent_l
+        ),
+        "",
+    )
+    return f"{browser} on {os}" if os else browser
+
+
+@router.get("/sessions", response_model=list[s.SessionOut])
+def sessions(request: Request, user: CurrentUser, db: DB):
+    rows = db.scalars(
+        select(UserSession)
+        .where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None), UserSession.expires_at > utcnow())
+        .order_by(UserSession.last_used_at.desc())
+    ).all()
+    return [
+        s.SessionOut(
+            id=str(r.id),
+            device=_device_label(r.user_agent),
+            ip_address=r.ip_address,
+            created_at=r.created_at,
+            last_used_at=r.last_used_at,
+            current=r.id == request.state.session_id,
+        )
+        for r in rows
+    ]
+
+
+@router.delete("/sessions/{session_id}", response_model=s.Ok)
+def revoke_session(session_id: str, user: CurrentUser, db: DB):
+    session = db.get(UserSession, parse_uuid(session_id, "Session"))
+    if session is None or session.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
+    session.revoked_at = utcnow()
+    db.commit()
+    return s.Ok(message="Session signed out")
