@@ -1,0 +1,219 @@
+"""The signed-in technician's own workspace: profile, services, earnings, payouts."""
+
+from datetime import timedelta
+
+from fastapi import APIRouter, HTTPException, status
+from sqlalchemy import func, select
+
+from app import schemas as s
+from app.core.config import get_settings
+from app.core.deps import DB, CurrentTechnician, parse_uuid
+from app.core.enums import NotificationKind, PayoutStatus, RequestStatus
+from app.core.security import aware, utcnow
+from app.models import Payout, RepairRequest, TechnicianProfile, TechnicianService
+from app.services.core import cents, dollars, notify, technician_detail, with_unique_number
+
+router = APIRouter(prefix="/technician/me", tags=["technician workspace"])
+
+
+def _self_out(db: DB, tech: TechnicianProfile) -> s.TechnicianSelfOut:
+    return s.TechnicianSelfOut(
+        **technician_detail(db, tech, review_limit=5),
+        profile_id=str(tech.id),
+        business_name=tech.business_name,
+        instant_booking=tech.instant_booking,
+        verification_status=tech.verification_status,
+        verification_note=tech.verification_note,
+        payout_method=tech.payout_method,
+    )
+
+
+@router.get("", response_model=s.TechnicianSelfOut)
+def get_me(tech: CurrentTechnician, db: DB):
+    return _self_out(db, tech)
+
+
+@router.patch("", response_model=s.TechnicianSelfOut)
+def update_me(data: s.TechnicianSelfUpdateIn, tech: CurrentTechnician, db: DB):
+    fields = data.model_dump(exclude_unset=True)
+    mapping = {"categories": "category_slugs"}
+    for key, value in fields.items():
+        if key in ("skills", "languages", "categories") and value is not None:
+            value = [v.strip() for v in value if v and v.strip()]
+        if key == "service_modes" and value is not None:
+            if not value:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Offer at least one service mode")
+            value = [m.value if hasattr(m, "value") else m for m in value]
+        setattr(tech, mapping.get(key, key), value)
+    db.commit()
+    db.refresh(tech)
+    return _self_out(db, tech)
+
+
+def _next_sort(db: DB, tech: TechnicianProfile) -> int:
+    return (db.scalar(select(func.max(TechnicianService.sort_order)).where(TechnicianService.technician_id == tech.id)) or 0) + 1
+
+
+@router.post("/services", response_model=s.TechnicianSelfOut, status_code=status.HTTP_201_CREATED)
+def add_service(data: s.ServiceIn, tech: CurrentTechnician, db: DB):
+    if len(tech.services) >= 30:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "You can list up to 30 services")
+    db.add(
+        TechnicianService(
+            technician_id=tech.id,
+            name=data.name,
+            price_cents=cents(data.price),
+            duration=data.duration.strip(),
+            category_slug=data.category,
+            sort_order=_next_sort(db, tech),
+        )
+    )
+    db.commit()
+    db.refresh(tech)
+    return _self_out(db, tech)
+
+
+def _own_service(db: DB, tech: TechnicianProfile, service_id: str) -> TechnicianService:
+    service = db.get(TechnicianService, parse_uuid(service_id, "Service"))
+    if service is None or service.technician_id != tech.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Service not found")
+    return service
+
+
+@router.put("/services/{service_id}", response_model=s.TechnicianSelfOut)
+def update_service(service_id: str, data: s.ServiceIn, tech: CurrentTechnician, db: DB):
+    service = _own_service(db, tech, service_id)
+    service.name, service.price_cents, service.duration = data.name, cents(data.price), data.duration.strip()
+    service.price_note = None
+    if data.category is not None:
+        service.category_slug = data.category
+    db.commit()
+    db.refresh(tech)
+    return _self_out(db, tech)
+
+
+@router.delete("/services/{service_id}", response_model=s.TechnicianSelfOut)
+def delete_service(service_id: str, tech: CurrentTechnician, db: DB):
+    db.delete(_own_service(db, tech, service_id))
+    db.commit()
+    db.refresh(tech)
+    return _self_out(db, tech)
+
+
+# ----------------------------------------------------------------------- earnings
+
+
+def _net(gross_cents: int) -> int:
+    return gross_cents * (100 - get_settings().platform_fee_percent) // 100
+
+
+def _month_start(dt, months_back: int = 0):
+    year, month = dt.year, dt.month - months_back
+    while month <= 0:
+        month += 12
+        year -= 1
+    return dt.replace(year=year, month=month, day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _earnings(db: DB, tech: TechnicianProfile) -> s.EarningsOut:
+    completed = db.execute(
+        select(RepairRequest.completed_at, RepairRequest.estimate_cents).where(
+            RepairRequest.technician_id == tech.id, RepairRequest.status == RequestStatus.COMPLETED, RepairRequest.completed_at.is_not(None)
+        )
+    ).all()
+    jobs = [(aware(at), _net(amount)) for at, amount in completed]
+    now = utcnow()
+
+    monthly = []
+    for back in range(5, -1, -1):
+        start, end = _month_start(now, back), _month_start(now, back - 1) if back else now + timedelta(days=1)
+        in_month = [a for at, a in jobs if start <= at < end]
+        monthly.append(s.EarningsPoint(label=start.strftime("%b"), earnings=dollars(sum(in_month)), jobs=len(in_month)))
+
+    week_start = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    weekly = []
+    for i in range(7):
+        day = week_start + timedelta(days=i)
+        in_day = [a for at, a in jobs if day <= at < day + timedelta(days=1)]
+        weekly.append(s.EarningsPoint(label=day.strftime("%a"), earnings=dollars(sum(in_day)), jobs=len(in_day)))
+
+    payouts = db.scalars(select(Payout).where(Payout.technician_id == tech.id).order_by(Payout.created_at.desc())).all()
+    lifetime = sum(a for _, a in jobs)
+    paid_out = sum(p.amount_cents for p in payouts)
+    pending = sum(p.amount_cents for p in payouts if p.status == PayoutStatus.PENDING)
+    this_month = [a for at, a in jobs if at >= _month_start(now)]
+    last_month = [a for at, a in jobs if _month_start(now, 1) <= at < _month_start(now)]
+    return s.EarningsOut(
+        available_balance=dollars(max(lifetime - paid_out, 0)),
+        pending_payouts=dollars(pending),
+        lifetime_earnings=dollars(lifetime),
+        this_month=dollars(sum(this_month)),
+        last_month=dollars(sum(last_month)),
+        jobs_this_month=len(this_month),
+        average_job_value=dollars(lifetime // len(jobs)) if jobs else 0,
+        platform_fee_percent=get_settings().platform_fee_percent,
+        monthly=monthly,
+        weekly=weekly,
+        payouts=[
+            s.PayoutOut(
+                id=str(p.id),
+                code=f"PO-{p.number}",
+                created_at=p.created_at,
+                jobs=p.jobs,
+                amount=dollars(p.amount_cents),
+                method=p.method,
+                status=p.status,
+            )
+            for p in payouts
+        ],
+    )
+
+
+@router.get("/earnings", response_model=s.EarningsOut)
+def earnings(tech: CurrentTechnician, db: DB):
+    return _earnings(db, tech)
+
+
+@router.post("/payouts", response_model=s.EarningsOut, status_code=status.HTTP_201_CREATED)
+def withdraw(data: s.WithdrawIn, tech: CurrentTechnician, db: DB):
+    # Lock the profile row so concurrent withdrawals cannot both pass the balance check.
+    db.scalar(select(TechnicianProfile).where(TechnicianProfile.id == tech.id).with_for_update())
+    current = _earnings(db, tech)
+    if not tech.payout_method:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Add a payout method first")
+    if data.amount > current.available_balance:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Amount exceeds your available balance")
+    last_payout = db.scalar(select(func.max(Payout.created_at)).where(Payout.technician_id == tech.id))
+    since = aware(last_payout) if last_payout else None
+    jobs = (
+        db.scalar(
+            select(func.count(RepairRequest.id)).where(
+                RepairRequest.technician_id == tech.id,
+                RepairRequest.status == RequestStatus.COMPLETED,
+                *([RepairRequest.completed_at > since] if since else []),
+            )
+        )
+        or 0
+    )
+    with_unique_number(
+        db,
+        Payout,
+        lambda n: Payout(
+            number=n,
+            technician_id=tech.id,
+            amount_cents=cents(data.amount),
+            jobs=jobs,
+            method=tech.payout_method,
+            status=PayoutStatus.PENDING,
+        ),
+    )
+    notify(
+        db,
+        tech.user_id,
+        NotificationKind.PAYOUT,
+        "Payout initiated",
+        f"${data.amount:,.2f} is on its way to {tech.payout_method}.",
+        "/technician/dashboard?section=earnings",
+    )
+    db.commit()
+    return _earnings(db, tech)
