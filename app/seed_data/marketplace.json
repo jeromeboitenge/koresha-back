@@ -1,0 +1,970 @@
+{
+ "SERVICE_CATEGORIES": [
+  {
+   "id": "computer-laptop",
+   "name": "Computer & Laptop Repair",
+   "shortName": "Computers & Laptops",
+   "description": "Motherboard diagnostics, screen replacement, thermal paste servicing, and power rail repair.",
+   "startingPrice": 65,
+   "turnaround": "Same day – 48h",
+   "commonFixes": [
+    "Cracked LCD replacement",
+    "Logic board repair",
+    "Liquid spill recovery"
+   ],
+   "technicianCount": 38,
+   "repairs": [
+    {
+     "name": "Laptop screen replacement",
+     "price": "$95 – $260",
+     "duration": "2 – 4 hours"
+    },
+    {
+     "name": "Logic board diagnosis & repair",
+     "price": "$120 – $340",
+     "duration": "1 – 3 days"
+    },
+    {
+     "name": "Battery replacement",
+     "price": "$65 – $150",
+     "duration": "1 hour"
+    },
+    {
+     "name": "Keyboard & trackpad repair",
+     "price": "$70 – $180",
+     "duration": "Same day"
+    },
+    {
+     "name": "Liquid damage recovery",
+     "price": "$110 – $290",
+     "duration": "2 – 4 days"
+    }
+   ],
+   "popularDevices": [
+    "MacBook Pro & Air",
+    "Dell XPS",
+    "Lenovo ThinkPad",
+    "HP Spectre",
+    "Microsoft Surface"
+   ],
+   "averageRating": 4.9
+  },
+  {
+   "id": "smartphone-tablet",
+   "name": "Smartphone & Tablet Repair",
+   "shortName": "Phones & Tablets",
+   "description": "OLED display swaps, battery replacements, charging port micro-soldering, and camera fixes.",
+   "startingPrice": 45,
+   "turnaround": "1 – 3 hours",
+   "commonFixes": [
+    "Screen & glass swap",
+    "Battery replacement",
+    "USB-C port soldering"
+   ],
+   "technicianCount": 52,
+   "repairs": [
+    {
+     "name": "OLED / LCD screen swap",
+     "price": "$79 – $289",
+     "duration": "45 – 90 mins"
+    },
+    {
+     "name": "Battery replacement",
+     "price": "$45 – $99",
+     "duration": "30 – 60 mins"
+    },
+    {
+     "name": "Charging port micro-soldering",
+     "price": "$60 – $120",
+     "duration": "1 – 2 hours"
+    },
+    {
+     "name": "Rear camera module",
+     "price": "$70 – $180",
+     "duration": "1 hour"
+    },
+    {
+     "name": "Back glass replacement",
+     "price": "$89 – $199",
+     "duration": "2 hours"
+    }
+   ],
+   "popularDevices": [
+    "iPhone 13 – 16",
+    "Samsung Galaxy S & Z",
+    "Google Pixel",
+    "iPad Pro & Air",
+    "OnePlus"
+   ],
+   "averageRating": 4.8
+  },
+  {
+   "id": "television",
+   "name": "Television Repair",
+   "shortName": "Televisions",
+   "description": "LED/OLED backlight replacement, power supply boards, T-Con diagnostics, and HDMI port fixes.",
+   "startingPrice": 80,
+   "turnaround": "24 – 72 hours",
+   "commonFixes": [
+    "Backlight strip repair",
+    "Power board rebuild",
+    "No-display diagnosis"
+   ],
+   "technicianCount": 19,
+   "repairs": [
+    {
+     "name": "LED backlight strip repair",
+     "price": "$120 – $240",
+     "duration": "1 – 2 days"
+    },
+    {
+     "name": "Power supply board rebuild",
+     "price": "$110 – $210",
+     "duration": "1 – 2 days"
+    },
+    {
+     "name": "T-Con & main board diagnosis",
+     "price": "$80 – $160",
+     "duration": "24 hours"
+    },
+    {
+     "name": "HDMI port replacement",
+     "price": "$90 – $150",
+     "duration": "Same day"
+    }
+   ],
+   "popularDevices": [
+    "LG OLED",
+    "Samsung QLED",
+    "Sony Bravia",
+    "TCL & Hisense",
+    "Projector TVs"
+   ],
+   "averageRating": 4.8
+  },
+  {
+   "id": "printer",
+   "name": "Printer Repair",
+   "shortName": "Printers",
+   "description": "Laser fuser maintenance, printhead alignment, paper feed roller rebuilds, and office fleet support.",
+   "startingPrice": 55,
+   "turnaround": "24 hours",
+   "commonFixes": [
+    "Fuser unit service",
+    "Paper jam rollers",
+    "Printhead unclogging"
+   ],
+   "technicianCount": 14,
+   "repairs": [
+    {
+     "name": "Laser fuser unit service",
+     "price": "$85 – $190",
+     "duration": "2 hours"
+    },
+    {
+     "name": "Paper feed roller rebuild",
+     "price": "$55 – $120",
+     "duration": "1 – 2 hours"
+    },
+    {
+     "name": "Inkjet printhead recovery",
+     "price": "$60 – $140",
+     "duration": "Same day"
+    },
+    {
+     "name": "Office fleet preventive service",
+     "price": "$150+",
+     "duration": "Half day"
+    }
+   ],
+   "popularDevices": [
+    "HP LaserJet",
+    "Brother HL & MFC",
+    "Canon imageCLASS",
+    "Epson EcoTank",
+    "Xerox VersaLink"
+   ],
+   "averageRating": 4.7
+  },
+  {
+   "id": "networking",
+   "name": "Networking Equipment",
+   "shortName": "Networking",
+   "description": "Router configuration, managed switch repairs, Wi-Fi mesh optimization, and NAS diagnostics.",
+   "startingPrice": 70,
+   "turnaround": "Same day",
+   "commonFixes": [
+    "Router & modem setup",
+    "Switch power repair",
+    "Office Wi-Fi tuning"
+   ],
+   "technicianCount": 22,
+   "repairs": [
+    {
+     "name": "Router & modem setup",
+     "price": "$70 – $120",
+     "duration": "1 hour"
+    },
+    {
+     "name": "Mesh Wi-Fi optimization",
+     "price": "$85 – $160",
+     "duration": "1 – 2 hours"
+    },
+    {
+     "name": "Managed switch repair",
+     "price": "$95 – $210",
+     "duration": "Same day"
+    },
+    {
+     "name": "NAS diagnostics & recovery",
+     "price": "$120 – $280",
+     "duration": "1 – 2 days"
+    }
+   ],
+   "popularDevices": [
+    "Ubiquiti UniFi",
+    "Netgear Orbi",
+    "TP-Link Deco",
+    "Synology NAS",
+    "Cisco SMB"
+   ],
+   "averageRating": 4.8
+  },
+  {
+   "id": "audio",
+   "name": "Audio Equipment",
+   "shortName": "Audio Gear",
+   "description": "Amplifier recapping, studio monitor repair, DJ controller servicing, and turntable calibration.",
+   "startingPrice": 75,
+   "turnaround": "2 – 4 days",
+   "commonFixes": [
+    "Amplifier recap",
+    "Speaker driver swap",
+    "Mixer fader cleaning"
+   ],
+   "technicianCount": 16,
+   "repairs": [
+    {
+     "name": "Amplifier recap & service",
+     "price": "$140 – $320",
+     "duration": "3 – 5 days"
+    },
+    {
+     "name": "Speaker driver replacement",
+     "price": "$80 – $200",
+     "duration": "2 days"
+    },
+    {
+     "name": "Mixer fader & pot cleaning",
+     "price": "$75 – $160",
+     "duration": "1 – 2 days"
+    },
+    {
+     "name": "Turntable calibration",
+     "price": "$65 – $130",
+     "duration": "Same day"
+    }
+   ],
+   "popularDevices": [
+    "Marantz & Denon",
+    "Yamaha",
+    "Pioneer DJ",
+    "Technics turntables",
+    "KRK & Genelec"
+   ],
+   "averageRating": 4.9
+  },
+  {
+   "id": "home-electronics",
+   "name": "Home Electronics",
+   "shortName": "Home Electronics",
+   "description": "Game consoles, smart home hubs, projectors, and small kitchen or living-room electronics.",
+   "startingPrice": 50,
+   "turnaround": "24 – 48 hours",
+   "commonFixes": [
+    "Console HDMI port",
+    "Projector lamp & fan",
+    "Smart hub power fix"
+   ],
+   "technicianCount": 27,
+   "repairs": [
+    {
+     "name": "Console HDMI port rebuild",
+     "price": "$95 – $150",
+     "duration": "Same day"
+    },
+    {
+     "name": "Projector lamp & fan service",
+     "price": "$90 – $180",
+     "duration": "1 – 2 days"
+    },
+    {
+     "name": "Smart hub power repair",
+     "price": "$50 – $110",
+     "duration": "24 hours"
+    },
+    {
+     "name": "Robot vacuum diagnostics",
+     "price": "$60 – $130",
+     "duration": "1 – 2 days"
+    }
+   ],
+   "popularDevices": [
+    "PlayStation 5",
+    "Xbox Series X",
+    "Nintendo Switch",
+    "Epson & BenQ projectors",
+    "Smart home hubs"
+   ],
+   "averageRating": 4.7
+  },
+  {
+   "id": "hardware-upgrades",
+   "name": "Hardware Upgrades",
+   "shortName": "Hardware Upgrades",
+   "description": "NVMe SSD migrations, RAM expansion, GPU cooling mods, and custom workstation builds.",
+   "startingPrice": 49,
+   "turnaround": "Same day",
+   "commonFixes": [
+    "SSD cloning & swap",
+    "RAM & GPU upgrade",
+    "Custom liquid cooling"
+   ],
+   "technicianCount": 31,
+   "repairs": [
+    {
+     "name": "SSD cloning & migration",
+     "price": "$49 – $110",
+     "duration": "1 – 2 hours"
+    },
+    {
+     "name": "RAM expansion",
+     "price": "$39 – $80",
+     "duration": "30 mins"
+    },
+    {
+     "name": "GPU install & thermal mod",
+     "price": "$85 – $190",
+     "duration": "2 – 3 hours"
+    },
+    {
+     "name": "Custom workstation build",
+     "price": "$180+",
+     "duration": "1 – 2 days"
+    }
+   ],
+   "popularDevices": [
+    "Gaming desktops",
+    "Creator workstations",
+    "Mac mini & Studio",
+    "Mini PCs",
+    "Home servers"
+   ],
+   "averageRating": 4.9
+  },
+  {
+   "id": "general-maintenance",
+   "name": "General Electronic Maintenance",
+   "shortName": "Maintenance",
+   "description": "Preventive dust cleaning, thermal servicing, surge inspections, and periodic health checks.",
+   "startingPrice": 39,
+   "turnaround": "1 – 2 hours",
+   "commonFixes": [
+    "Deep internal cleaning",
+    "Thermal paste renewal",
+    "Power safety check"
+   ],
+   "technicianCount": 44,
+   "repairs": [
+    {
+     "name": "Deep internal cleaning",
+     "price": "$39 – $79",
+     "duration": "1 hour"
+    },
+    {
+     "name": "Thermal paste renewal",
+     "price": "$45 – $90",
+     "duration": "1 hour"
+    },
+    {
+     "name": "Power & surge safety check",
+     "price": "$49 – $99",
+     "duration": "1 – 2 hours"
+    },
+    {
+     "name": "Annual device health plan",
+     "price": "$120 / yr",
+     "duration": "Quarterly visits"
+    }
+   ],
+   "popularDevices": [
+    "Laptops & desktops",
+    "Consoles",
+    "Home office gear",
+    "Small business fleets",
+    "AV equipment"
+   ],
+   "averageRating": 4.8
+  }
+ ],
+ "TECHNICIANS": [
+  {
+   "id": "marcus-vance",
+   "name": "Marcus Vance",
+   "avatar": "/avatars/marcus.jpg",
+   "title": "Senior Laptop & Logic Board Specialist",
+   "location": "Austin, TX",
+   "verified": true,
+   "rating": 4.9,
+   "reviewCount": 128,
+   "experienceYears": 9,
+   "completedJobs": 412,
+   "responseTime": "Under 30 mins",
+   "categories": [
+    "computer-laptop",
+    "hardware-upgrades",
+    "general-maintenance"
+   ],
+   "specialization": "MacBook & ThinkPad board-level repair",
+   "bio": "Certified electronics technician with nine years of board-level troubleshooting across business laptops, workstations, and precision cooling upgrades.",
+   "skills": [
+    "Micro-soldering",
+    "Logic Board Repair",
+    "NVMe Migrations",
+    "Thermal Servicing",
+    "Data Recovery"
+   ],
+   "services": [
+    {
+     "name": "Full Laptop Diagnostic",
+     "price": "$45",
+     "duration": "1 hour"
+    },
+    {
+     "name": "Display Assembly Replacement",
+     "price": "$120",
+     "duration": "2 hours"
+    },
+    {
+     "name": "Logic Board Power Rail Repair",
+     "price": "$185",
+     "duration": "1 – 2 days"
+    },
+    {
+     "name": "SSD & RAM Performance Upgrade",
+     "price": "$65",
+     "duration": "1 hour"
+    }
+   ],
+   "reviews": [
+    {
+     "id": "r1",
+     "author": "Hannah Brooks",
+     "rating": 5,
+     "date": "Oct 2026",
+     "device": "MacBook Pro 14\"",
+     "comment": "Brought my dead laptop back to life in one afternoon without losing a single file."
+    },
+    {
+     "id": "r2",
+     "author": "Liam Patel",
+     "rating": 5,
+     "date": "Sep 2026",
+     "device": "ThinkPad X1",
+     "comment": "Clear quote upfront, clean workstation, and the fan noise is completely gone."
+    },
+    {
+     "id": "r1b",
+     "author": "Owen Carter",
+     "rating": 5,
+     "date": "Aug 2026",
+     "device": "Dell XPS 15",
+     "comment": "Swapped my cracked display the same day and recalibrated the colours perfectly. Honest pricing."
+    }
+   ],
+   "startingPrice": 45,
+   "availableToday": true,
+   "nextAvailable": "Today, 2:30 PM",
+   "serviceModes": [
+    "In-shop",
+    "Pickup & drop-off"
+   ],
+   "languages": [
+    "English",
+    "Spanish"
+   ],
+   "certifications": [
+    "CompTIA A+",
+    "IPC-7711/7721 Rework",
+    "Apple Certified Mac Technician"
+   ],
+   "ratingBreakdown": [
+    116,
+    9,
+    2,
+    1,
+    0
+   ],
+   "memberSince": "Jan 2024",
+   "warrantyDays": 180
+  },
+  {
+   "id": "elena-rostova",
+   "name": "Elena Rostova",
+   "avatar": "/avatars/elena.jpg",
+   "title": "Computer Hardware & Upgrade Engineer",
+   "location": "Seattle, WA",
+   "verified": true,
+   "rating": 4.9,
+   "reviewCount": 94,
+   "experienceYears": 7,
+   "completedJobs": 318,
+   "responseTime": "Under 45 mins",
+   "categories": [
+    "computer-laptop",
+    "hardware-upgrades",
+    "networking"
+   ],
+   "specialization": "Custom workstations, GPU repair & home networks",
+   "bio": "Former systems hardware engineer helping creators, gamers, and small offices repair desktops, upgrade components, and stabilize network gear.",
+   "skills": [
+    "Desktop Diagnostics",
+    "GPU Re-pasting",
+    "BIOS Recovery",
+    "Wi-Fi Mesh Setup",
+    "Linux & Windows Tuning"
+   ],
+   "services": [
+    {
+     "name": "Desktop No-POST Troubleshooting",
+     "price": "$55",
+     "duration": "1 hour"
+    },
+    {
+     "name": "GPU Thermal Pad & Paste Service",
+     "price": "$85",
+     "duration": "2 hours"
+    },
+    {
+     "name": "Full Workstation Hardware Upgrade",
+     "price": "$110",
+     "duration": "3 hours"
+    }
+   ],
+   "reviews": [
+    {
+     "id": "r3",
+     "author": "Carlos Mendez",
+     "rating": 5,
+     "date": "Nov 2026",
+     "device": "Custom Editing PC",
+     "comment": "Diagnosed a failing VRM in twenty minutes and documented every test step."
+    },
+    {
+     "id": "r3b",
+     "author": "Imani Brooks",
+     "rating": 5,
+     "date": "Oct 2026",
+     "device": "Gaming Desktop",
+     "comment": "Upgraded my GPU and cooling — temps dropped 18°C under load. Explained every step clearly."
+    },
+    {
+     "id": "r3c",
+     "author": "Tom Becker",
+     "rating": 4.5,
+     "date": "Sep 2026",
+     "device": "Home Office Mesh",
+     "comment": "Wi-Fi dead zones gone. Showed up on time and labelled everything neatly."
+    }
+   ],
+   "startingPrice": 55,
+   "availableToday": true,
+   "nextAvailable": "Today, 4:00 PM",
+   "serviceModes": [
+    "In-shop",
+    "On-site"
+   ],
+   "languages": [
+    "English",
+    "Russian"
+   ],
+   "certifications": [
+    "CompTIA A+",
+    "CompTIA Network+",
+    "NVIDIA Partner Technician"
+   ],
+   "ratingBreakdown": [
+    86,
+    6,
+    2,
+    0,
+    0
+   ],
+   "memberSince": "Mar 2024",
+   "warrantyDays": 120
+  },
+  {
+   "id": "amara-mensah",
+   "name": "Amara Mensah",
+   "avatar": "/avatars/amara.jpg",
+   "title": "Mobile & Micro-Soldering Technician",
+   "location": "Chicago, IL",
+   "verified": true,
+   "rating": 4.8,
+   "reviewCount": 156,
+   "experienceYears": 6,
+   "completedJobs": 540,
+   "responseTime": "Under 20 mins",
+   "categories": [
+    "smartphone-tablet",
+    "home-electronics"
+   ],
+   "specialization": "OLED screens, charging ICs & console HDMI ports",
+   "bio": "Specializing in precision mobile and tablet repair with OEM-grade screens, waterproof resealing, and microscope-level connector replacement.",
+   "skills": [
+    "OLED Replacement",
+    "Battery Calibration",
+    "USB-C Micro-soldering",
+    "Console HDMI Repair",
+    "Water Damage Rescue"
+   ],
+   "services": [
+    {
+     "name": "Smartphone OLED Screen Swap",
+     "price": "$95",
+     "duration": "1 hour"
+    },
+    {
+     "name": "Tablet Charging Port Soldering",
+     "price": "$80",
+     "duration": "2 hours"
+    },
+    {
+     "name": "Game Console HDMI Port Rebuild",
+     "price": "$115",
+     "duration": "Same day"
+    }
+   ],
+   "reviews": [
+    {
+     "id": "r4",
+     "author": "Nadia Chen",
+     "rating": 5,
+     "date": "Nov 2026",
+     "device": "iPad Air",
+     "comment": "Fast, spotless screen replacement and my Apple Pencil sensitivity feels brand new."
+    },
+    {
+     "id": "r4b",
+     "author": "Marco Silva",
+     "rating": 5,
+     "date": "Oct 2026",
+     "device": "iPhone 15 Pro",
+     "comment": "Charging port fixed in under two hours. Phone still water resistant thanks to her resealing."
+    },
+    {
+     "id": "r4c",
+     "author": "Leah Gordon",
+     "rating": 4.5,
+     "date": "Sep 2026",
+     "device": "PS5 HDMI port",
+     "comment": "Console works perfectly again. Took a day longer than quoted but kept me updated."
+    }
+   ],
+   "startingPrice": 60,
+   "availableToday": true,
+   "nextAvailable": "Today, 1:15 PM",
+   "serviceModes": [
+    "In-shop",
+    "Pickup & drop-off"
+   ],
+   "languages": [
+    "English",
+    "French",
+    "Twi"
+   ],
+   "certifications": [
+    "iPhone Micro-soldering Level 3",
+    "Samsung Authorized Service",
+    "ESD Control Certified"
+   ],
+   "ratingBreakdown": [
+    138,
+    13,
+    4,
+    1,
+    0
+   ],
+   "memberSince": "Jun 2024",
+   "warrantyDays": 90
+  },
+  {
+   "id": "david-okafor",
+   "name": "David Okafor",
+   "avatar": "/avatars/david.jpg",
+   "title": "Television & Hi-Fi Audio Specialist",
+   "location": "Atlanta, GA",
+   "verified": true,
+   "rating": 4.9,
+   "reviewCount": 83,
+   "experienceYears": 14,
+   "completedJobs": 295,
+   "responseTime": "Under 1 hour",
+   "categories": [
+    "television",
+    "audio",
+    "home-electronics"
+   ],
+   "specialization": "OLED/QLED TVs, stereo amplifiers & studio gear",
+   "bio": "Fourteen years repairing consumer and studio audio equipment, power supply boards, and large-format televisions with oscilloscope-verified testing.",
+   "skills": [
+    "TV Power Boards",
+    "LED Backlights",
+    "Amplifier Recapping",
+    "Turntable Calibration",
+    "Studio Monitors"
+   ],
+   "services": [
+    {
+     "name": "TV Power & Backlight Diagnostic",
+     "price": "$75",
+     "duration": "1 hour"
+    },
+    {
+     "name": "LED Backlight Array Replacement",
+     "price": "$160",
+     "duration": "1 – 2 days"
+    },
+    {
+     "name": "Stereo Amplifier Service & Recap",
+     "price": "$140",
+     "duration": "3 days"
+    }
+   ],
+   "reviews": [
+    {
+     "id": "r5",
+     "author": "Grant Wallace",
+     "rating": 5,
+     "date": "Oct 2026",
+     "device": "65\" OLED TV",
+     "comment": "Saved us from replacing an entire TV. Transparent parts pricing and rock-solid repair."
+    },
+    {
+     "id": "r5b",
+     "author": "Samuel Boateng",
+     "rating": 5,
+     "date": "Sep 2026",
+     "device": "Marantz 2270 Amplifier",
+     "comment": "Full recap and bias adjustment on our vintage amp. Sounds better than it has in decades."
+    }
+   ],
+   "startingPrice": 75,
+   "availableToday": false,
+   "nextAvailable": "Tomorrow, 10:00 AM",
+   "serviceModes": [
+    "In-shop",
+    "On-site"
+   ],
+   "languages": [
+    "English",
+    "Yoruba"
+   ],
+   "certifications": [
+    "ETA Certified Electronics Technician",
+    "Samsung TV Service Partner",
+    "Audio Engineering Society"
+   ],
+   "ratingBreakdown": [
+    77,
+    4,
+    2,
+    0,
+    0
+   ],
+   "memberSince": "Nov 2023",
+   "warrantyDays": 180
+  },
+  {
+   "id": "kenji-sato",
+   "name": "Kenji Sato",
+   "avatar": "/avatars/kenji.jpg",
+   "title": "Networking & Office Printer Technician",
+   "location": "Denver, CO",
+   "verified": true,
+   "rating": 4.7,
+   "reviewCount": 61,
+   "experienceYears": 8,
+   "completedJobs": 210,
+   "responseTime": "Under 1 hour",
+   "categories": [
+    "printer",
+    "networking",
+    "general-maintenance"
+   ],
+   "specialization": "Enterprise laser printers, routers & NAS systems",
+   "bio": "Reliable on-site and bench support for small businesses and home offices dealing with finicky laser printers, switches, and network drops.",
+   "skills": [
+    "Laser Fuser Rebuild",
+    "Printhead Recovery",
+    "Managed Switches",
+    "Mesh Wi-Fi",
+    "NAS Storage"
+   ],
+   "services": [
+    {
+     "name": "Office Laser Printer Overhaul",
+     "price": "$90",
+     "duration": "2 hours"
+    },
+    {
+     "name": "Router & Mesh Network Optimization",
+     "price": "$85",
+     "duration": "1.5 hours"
+    },
+    {
+     "name": "Preventive Office Hardware Checkup",
+     "price": "$110",
+     "duration": "2 hours"
+    }
+   ],
+   "reviews": [
+    {
+     "id": "r6",
+     "author": "Rachel Kim",
+     "rating": 5,
+     "date": "Sep 2026",
+     "device": "HP LaserJet Pro",
+     "comment": "Fixed chronic paper jams and configured our office Wi-Fi in one visit."
+    },
+    {
+     "id": "r6b",
+     "author": "Priya Nair",
+     "rating": 4.5,
+     "date": "Aug 2026",
+     "device": "Office Network",
+     "comment": "Rebuilt our switch rack and documented the whole setup. Our team noticed the speed difference immediately."
+    }
+   ],
+   "startingPrice": 85,
+   "availableToday": true,
+   "nextAvailable": "Today, 5:30 PM",
+   "serviceModes": [
+    "On-site",
+    "In-shop"
+   ],
+   "languages": [
+    "English",
+    "Japanese"
+   ],
+   "certifications": [
+    "CompTIA Network+",
+    "HP Certified Printer Tech",
+    "Ubiquiti UniFi Pro"
+   ],
+   "ratingBreakdown": [
+    49,
+    9,
+    2,
+    1,
+    0
+   ],
+   "memberSince": "Feb 2025",
+   "warrantyDays": 90
+  },
+  {
+   "id": "sofia-morales",
+   "name": "Sofia Morales",
+   "avatar": "/avatars/sofia.jpg",
+   "title": "Home Electronics & Maintenance Specialist",
+   "location": "Austin, TX",
+   "verified": false,
+   "rating": 4.6,
+   "reviewCount": 42,
+   "experienceYears": 5,
+   "completedJobs": 148,
+   "responseTime": "Under 40 mins",
+   "categories": [
+    "home-electronics",
+    "general-maintenance",
+    "smartphone-tablet"
+   ],
+   "specialization": "Projectors, smart home hubs & preventive servicing",
+   "bio": "Detail-oriented repair technician focused on extending device lifespan through clean preventive maintenance, battery swaps, and home electronics repair.",
+   "skills": [
+    "Projector Repair",
+    "Smart Home Devices",
+    "Preventive Cleaning",
+    "Battery Replacement",
+    "Diagnostics"
+   ],
+   "services": [
+    {
+     "name": "Device Deep Clean & Thermal Refresh",
+     "price": "$49",
+     "duration": "1 hour"
+    },
+    {
+     "name": "Home Projector Cooling & Lamp Service",
+     "price": "$95",
+     "duration": "2 hours"
+    },
+    {
+     "name": "Phone Battery & Seal Replacement",
+     "price": "$60",
+     "duration": "45 mins"
+    }
+   ],
+   "reviews": [
+    {
+     "id": "r7",
+     "author": "Devon Price",
+     "rating": 4.5,
+     "date": "Oct 2026",
+     "device": "4K Home Projector",
+     "comment": "Super communicative and fixed our overheating projector before movie night."
+    },
+    {
+     "id": "r7b",
+     "author": "Aisha Rahman",
+     "rating": 4.5,
+     "date": "Sep 2026",
+     "device": "Gaming Laptop",
+     "comment": "Deep clean and repaste made my laptop quiet again. Very friendly and punctual."
+    }
+   ],
+   "startingPrice": 49,
+   "availableToday": false,
+   "nextAvailable": "Fri, 9:00 AM",
+   "serviceModes": [
+    "On-site",
+    "Pickup & drop-off"
+   ],
+   "languages": [
+    "English",
+    "Spanish"
+   ],
+   "certifications": [
+    "CompTIA A+ (in progress)",
+    "ESD Control Certified"
+   ],
+   "ratingBreakdown": [
+    31,
+    8,
+    2,
+    1,
+    0
+   ],
+   "memberSince": "Nov 2026",
+   "warrantyDays": 60
+  }
+ ],
+ "LOCATIONS": [
+  "All Locations",
+  "Austin, TX",
+  "Seattle, WA",
+  "Chicago, IL",
+  "Atlanta, GA",
+  "Denver, CO"
+ ]
+}
