@@ -1,0 +1,74 @@
+from enum import StrEnum
+
+
+class UserRole(StrEnum):
+    CUSTOMER = "customer"
+    TECHNICIAN = "technician"
+    ADMIN = "admin"
+
+
+class AccountStatus(StrEnum):
+    ACTIVE = "active"
+    SUSPENDED = "suspended"
+
+
+class VerificationStatus(StrEnum):
+    UNVERIFIED = "unverified"
+    PENDING = "pending"
+    VERIFIED = "verified"
+    REJECTED = "rejected"
+
+
+class RequestStatus(StrEnum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    DECLINED = "declined"
+
+
+class ServiceMode(StrEnum):
+    IN_SHOP = "In-shop"
+    ON_SITE = "On-site"
+    PICKUP = "Pickup & drop-off"
+
+
+class AppointmentStatus(StrEnum):
+    SCHEDULED = "scheduled"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
+class ReviewStatus(StrEnum):
+    VISIBLE = "visible"
+    FLAGGED = "flagged"
+    HIDDEN = "hidden"
+
+
+class ReportStatus(StrEnum):
+    OPEN = "open"
+    RESOLVED = "resolved"
+    DISMISSED = "dismissed"
+
+
+class PayoutStatus(StrEnum):
+    PENDING = "pending"
+    PAID = "paid"
+
+
+class NotificationKind(StrEnum):
+    REQUEST = "request"
+    APPOINTMENT = "appointment"
+    MESSAGE = "message"
+    REVIEW = "review"
+    VERIFICATION = "verification"
+    PAYOUT = "payout"
+    SYSTEM = "system"
+
+
+class ActivityTone(StrEnum):
+    BRAND = "brand"
+    GREEN = "green"
+    AMBER = "amber"
+    RED = "red"
