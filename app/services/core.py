@@ -1,0 +1,280 @@
+"""Shared domain helpers: serialization, notifications, activity, aggregates."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+from datetime import timedelta
+from typing import TypeVar
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app import schemas as s
+from app.core.enums import (
+    ActivityTone,
+    NotificationKind,
+    RequestStatus,
+    ReviewStatus,
+    UserRole,
+    VerificationStatus,
+)
+from app.core.security import aware, utcnow
+from app.models import (
+    ActivityEvent,
+    Conversation,
+    Notification,
+    RepairRequest,
+    Review,
+    ServiceCategory,
+    TechnicianProfile,
+    TechnicianService,
+    User,
+)
+
+ONLINE_WINDOW = timedelta(minutes=5)
+T = TypeVar("T")
+
+
+def cents(value: float) -> int:
+    return int(round(value * 100))
+
+
+def dollars(value: int) -> float:
+    return round(value / 100, 2)
+
+
+def money_label(value_cents: int, note: str | None = None) -> str:
+    amount = value_cents / 100
+    text = f"${amount:,.0f}" if amount == int(amount) else f"${amount:,.2f}"
+    return f"{text}{note or ''}"
+
+
+def is_online(user: User) -> bool:
+    return user.last_seen_at is not None and utcnow() - aware(user.last_seen_at) < ONLINE_WINDOW
+
+
+def with_unique_number(db: Session, model, build: Callable[[int], T], attempts: int = 5) -> T:
+    """Insert a row with the next human-friendly sequential number, retrying on races."""
+    for _ in range(attempts):
+        current = db.scalar(select(func.max(model.number))) or 0
+        obj = build(current + 1)
+        try:
+            with db.begin_nested():
+                db.add(obj)
+                db.flush()
+            return obj
+        except IntegrityError:
+            continue
+    raise RuntimeError("Could not allocate a reference number")
+
+
+# ---------------------------------------------------------------- notifications
+
+
+def notify(db: Session, user_id: uuid.UUID, kind: NotificationKind, title: str, detail: str, link: str | None = None) -> None:
+    db.add(Notification(user_id=user_id, kind=kind, title=title[:180], detail=detail[:1000], link=link))
+
+
+def log_activity(db: Session, action: str, title: str, detail: str, tone: ActivityTone, actor_id: uuid.UUID | None = None) -> None:
+    db.add(ActivityEvent(action=action, title=title[:180], detail=detail[:1000], tone=tone, actor_id=actor_id))
+
+
+def notify_admins(db: Session, kind: NotificationKind, title: str, detail: str, link: str | None = None) -> None:
+    for admin_id in db.scalars(select(User.id).where(User.role == UserRole.ADMIN)):
+        notify(db, admin_id, kind, title, detail, link)
+
+
+# --------------------------------------------------------------------- ratings
+
+
+def recalculate_rating(db: Session, technician: TechnicianProfile) -> None:
+    row = db.execute(
+        select(func.count(Review.id), func.avg(Review.rating)).where(
+            Review.technician_id == technician.id, Review.status != ReviewStatus.HIDDEN
+        )
+    ).one()
+    technician.review_count = row[0] or 0
+    technician.rating_average = round(float(row[1] or 0), 2)
+
+
+def rating_breakdown(db: Session, technician_id: uuid.UUID) -> list[int]:
+    counts = dict(
+        db.execute(
+            select(Review.rating, func.count(Review.id))
+            .where(Review.technician_id == technician_id, Review.status != ReviewStatus.HIDDEN)
+            .group_by(Review.rating)
+        ).all()
+    )
+    return [counts.get(star, 0) for star in (5, 4, 3, 2, 1)]
+
+
+# ------------------------------------------------------------------ serializers
+
+
+def user_out(user: User) -> s.UserOut:
+    tech = user.technician if user.role == UserRole.TECHNICIAN else None
+    return s.UserOut(
+        id=str(user.id),
+        email=user.email,
+        name=user.name,
+        first_name=user.first_name,
+        last_name=user.last_name,
+        initials=user.initials,
+        phone=user.phone,
+        city=user.city,
+        role=user.role,
+        status=user.status,
+        avatar_url=user.avatar_url,
+        technician_slug=tech.slug if tech else None,
+        verification_status=tech.verification_status if tech else None,
+        preferences=user.preferences or {},
+        created_at=user.created_at,
+    )
+
+
+def service_out(service: TechnicianService) -> s.ServiceItemOut:
+    return s.ServiceItemOut(
+        id=str(service.id),
+        name=service.name,
+        price=dollars(service.price_cents),
+        price_label=money_label(service.price_cents, service.price_note),
+        duration=service.duration,
+        category=service.category_slug,
+    )
+
+
+def review_out(review: Review) -> s.ReviewOut:
+    return s.ReviewOut(
+        id=str(review.id),
+        author=review.customer.name,
+        author_initials=review.customer.initials,
+        rating=review.rating,
+        created_at=review.created_at,
+        device=review.device,
+        comment=review.comment,
+        reply=review.reply,
+        request_id=str(review.request_id) if review.request_id else None,
+        technician_id=review.technician.slug,
+        technician_name=review.technician.user.name,
+        status=review.status,
+    )
+
+
+def _card_fields(tech: TechnicianProfile) -> dict:
+    services = [service_out(item) for item in tech.services]
+    return dict(
+        id=tech.slug,
+        name=tech.user.name,
+        avatar=tech.user.avatar_url,
+        title=tech.title,
+        location=tech.user.city or "",
+        verified=tech.verification_status == VerificationStatus.VERIFIED,
+        rating=float(tech.rating_average or 0),
+        review_count=tech.review_count,
+        experience_years=tech.years_experience,
+        completed_jobs=tech.completed_jobs,
+        response_time=tech.response_time,
+        categories=list(tech.category_slugs or []),
+        specialization=tech.specialization,
+        skills=list(tech.skills or []),
+        services=services,
+        starting_price=min((item.price for item in services), default=0),
+        available_today=tech.available_today,
+        next_available="Today" if tech.available_today else tech.next_available,
+        service_modes=list(tech.service_modes or []),
+    )
+
+
+def technician_card(tech: TechnicianProfile) -> s.TechnicianCardOut:
+    return s.TechnicianCardOut(**_card_fields(tech))
+
+
+def technician_detail(db: Session, tech: TechnicianProfile, review_limit: int = 20) -> dict:
+    reviews = db.scalars(
+        select(Review)
+        .where(Review.technician_id == tech.id, Review.status != ReviewStatus.HIDDEN)
+        .order_by(Review.created_at.desc())
+        .limit(review_limit)
+    ).all()
+    return dict(
+        **_card_fields(tech),
+        bio=tech.bio,
+        languages=list(tech.languages or []),
+        certifications=list(tech.certifications or []),
+        rating_breakdown=rating_breakdown(db, tech.id),
+        member_since=tech.user.created_at,
+        warranty_days=tech.warranty_days,
+        reviews=[review_out(r) for r in reviews],
+    )
+
+
+def category_out(category: ServiceCategory, technician_count: int, average_rating: float) -> s.CategoryOut:
+    return s.CategoryOut(
+        id=category.slug,
+        name=category.name,
+        short_name=category.short_name,
+        description=category.description,
+        starting_price=dollars(category.starting_price_cents),
+        turnaround=category.turnaround,
+        common_fixes=list(category.common_fixes or []),
+        technician_count=technician_count,
+        repairs=[s.RepairPrice(**item) for item in category.repairs or []],
+        popular_devices=list(category.popular_devices or []),
+        average_rating=round(average_rating, 1),
+    )
+
+
+def requests_out(db: Session, reqs: list[RepairRequest], viewer: User) -> list[s.RequestOut]:
+    """Serialize many requests with two batched lookups instead of two queries per row."""
+    ids = [r.id for r in reqs]
+    reviewed = set(db.scalars(select(Review.request_id).where(Review.request_id.in_(ids)))) if ids else set()
+    conversations = (
+        dict(db.execute(select(Conversation.request_id, Conversation.id).where(Conversation.request_id.in_(ids))).all()) if ids else {}
+    )
+    return [_request_out(r, viewer, r.id in reviewed, conversations.get(r.id)) for r in reqs]
+
+
+def request_out(db: Session, req: RepairRequest, viewer: User) -> s.RequestOut:
+    return requests_out(db, [req], viewer)[0]
+
+
+def _request_out(req: RepairRequest, viewer: User, has_review: bool, conversation_id: uuid.UUID | None) -> s.RequestOut:
+    # Contact details are only shared with the assigned technician once the job is accepted.
+    show_contact = (
+        viewer.role == UserRole.ADMIN
+        or viewer.id == req.customer_id
+        or req.status
+        not in (
+            RequestStatus.PENDING,
+            RequestStatus.DECLINED,
+        )
+    )
+    return s.RequestOut(
+        id=str(req.id),
+        code=req.code,
+        customer_id=str(req.customer_id),
+        customer_name=req.customer.name,
+        customer_initials=req.customer.initials,
+        technician_id=req.technician.slug,
+        technician_name=req.technician.user.name,
+        technician_avatar=req.technician.user.avatar_url,
+        device=req.device,
+        service=req.service_name,
+        category=req.category_slug,
+        location=req.location,
+        mode=req.service_mode,
+        issue=req.issue,
+        estimate=dollars(req.estimate_cents),
+        status=req.status,
+        step=req.step,
+        preferred_at=req.preferred_at,
+        contact_name=req.contact_name if show_contact else None,
+        contact=req.contact if show_contact else None,
+        created_at=req.created_at,
+        updated_at=req.updated_at,
+        has_review=has_review,
+        conversation_id=str(conversation_id) if conversation_id else None,
+        updates=[s.RequestUpdateOut(id=str(u.id), text=u.text, created_at=u.created_at) for u in req.updates],
+    )
