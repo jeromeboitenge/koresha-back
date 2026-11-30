@@ -1,0 +1,63 @@
+import os
+
+os.environ["DATABASE_URL"] = "sqlite://"
+os.environ["RATE_LIMIT_ENABLED"] = "false"
+os.environ["ALLOW_DEV_TOKENS"] = "true"
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.core.db import Base, SessionLocal, engine  # noqa: E402
+from app.main import app  # noqa: E402
+from app.seed import DEMO_PASSWORD, Seeder  # noqa: E402
+
+API = "/api/v1"
+CUSTOMER = "jordan.ellis@demo.koresha"
+TECHNICIAN = "marcus.vance@demo.koresha"
+ADMIN = "claire.sutton@demo.koresha"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def seeded_db():
+    Base.metadata.drop_all(engine)
+    Base.metadata.create_all(engine)
+    with SessionLocal() as db:
+        seeder = Seeder(db)
+        for step in (
+            seeder.categories,
+            seeder.people,
+            seeder.technicians,
+            seeder.history,
+            seeder.featured_reviews,
+            seeder.showcase,
+            seeder.finalize,
+        ):
+            step()
+        db.commit()
+    yield
+
+
+@pytest.fixture
+def client():
+    return TestClient(app, headers={"X-Koresha-Client": "web"})
+
+
+def login(client: TestClient, email: str, password: str = DEMO_PASSWORD) -> dict:
+    response = client.post(f"{API}/auth/login", json={"email": email, "password": password})
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['accessToken']}"}
+
+
+@pytest.fixture
+def customer(client):
+    return login(client, CUSTOMER)
+
+
+@pytest.fixture
+def technician(client):
+    return login(client, TECHNICIAN)
+
+
+@pytest.fixture
+def admin(client):
+    return login(client, ADMIN)
