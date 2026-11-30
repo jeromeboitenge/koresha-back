@@ -1,0 +1,64 @@
+from functools import lru_cache
+
+from pydantic import field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=False)
+
+    app_env: str = "development"
+    app_name: str = "Koresha API"
+    api_v1_prefix: str = "/api/v1"
+    port: int = 4000
+    database_url: str = "postgresql+psycopg://koresha:koresha@localhost:5432/koresha"
+    secret_key: str = "dev-only-insecure-secret-key-change-me-0123456789"
+    access_token_minutes: int = 15
+    refresh_token_days: int = 30
+    frontend_origins: str = "http://localhost:8080,http://localhost:5173"
+    cookie_secure: bool = False
+    cookie_samesite: str = "lax"
+    public_api_docs: bool = True
+    allow_dev_tokens: bool = False
+    rate_limit_enabled: bool = True
+    platform_fee_percent: int = 10
+    jwt_issuer: str = "koresha-api"
+    jwt_audience: str = "koresha-client"
+
+    @field_validator("cookie_samesite")
+    @classmethod
+    def valid_samesite(cls, value: str) -> str:
+        value = value.lower()
+        if value not in {"strict", "lax", "none"}:
+            raise ValueError("COOKIE_SAMESITE must be strict, lax, or none")
+        return value
+
+    @model_validator(mode="after")
+    def validate_security_configuration(self):
+        if len(self.secret_key) < 32:
+            raise ValueError("SECRET_KEY must contain at least 32 characters")
+        if self.is_production:
+            if "dev-only" in self.secret_key:
+                raise ValueError("SECRET_KEY must be set in production")
+            if not self.cookie_secure:
+                raise ValueError("COOKIE_SECURE must be true in production")
+            if self.allow_dev_tokens:
+                raise ValueError("ALLOW_DEV_TOKENS must be false in production")
+        return self
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.lower() == "production"
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.frontend_origins.split(",") if origin.strip()]
+
+    @property
+    def docs_enabled(self) -> bool:
+        return self.public_api_docs and not self.is_production
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
