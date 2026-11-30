@@ -1,0 +1,402 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.db import Base
+from app.core.enums import (
+    AccountStatus,
+    ActivityTone,
+    AppointmentStatus,
+    NotificationKind,
+    PayoutStatus,
+    ReportStatus,
+    RequestStatus,
+    ReviewStatus,
+    ServiceMode,
+    UserRole,
+    VerificationStatus,
+)
+
+
+def new_id() -> uuid.UUID:
+    return uuid.uuid4()
+
+
+def enum_type(enum_cls, name: str):
+    return Enum(
+        enum_cls,
+        name=name,
+        values_callable=lambda values: [item.value for item in values],
+        native_enum=False,
+        validate_strings=True,
+        length=32,
+    )
+
+
+def created_col() -> Mapped[datetime]:
+    return mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class TimestampMixin:
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+# --------------------------------------------------------------------------- users
+
+
+class User(TimestampMixin, Base):
+    __tablename__ = "users"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    email: Mapped[str] = mapped_column(String(320), unique=True, index=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    first_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    last_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(32))
+    role: Mapped[UserRole] = mapped_column(enum_type(UserRole, "user_role"), nullable=False, index=True)
+    status: Mapped[AccountStatus] = mapped_column(enum_type(AccountStatus, "account_status"), nullable=False, default=AccountStatus.ACTIVE)
+    city: Mapped[str | None] = mapped_column(String(100))
+    avatar_url: Mapped[str | None] = mapped_column(String(500))
+    preferences: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status_reason: Mapped[str | None] = mapped_column(String(1000))
+
+    technician: Mapped[TechnicianProfile | None] = relationship(back_populates="user", uselist=False)
+
+    @property
+    def name(self) -> str:
+        return f"{self.first_name} {self.last_name}".strip()
+
+    @property
+    def initials(self) -> str:
+        return "".join(part[0] for part in self.name.split()[:2]).upper()
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_agent: Mapped[str | None] = mapped_column(String(500))
+    ip_address: Mapped[str | None] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_col()
+    last_used_at: Mapped[datetime] = created_col()
+
+
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    session_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("user_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_col()
+
+
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_tokens"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_col()
+
+
+# ---------------------------------------------------------------------- catalogue
+
+
+class ServiceCategory(TimestampMixin, Base):
+    __tablename__ = "service_categories"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    slug: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(140), nullable=False)
+    short_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    description: Mapped[str] = mapped_column(String(800), nullable=False, default="")
+    starting_price_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    turnaround: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    common_fixes: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    repairs: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    popular_devices: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class TechnicianProfile(TimestampMixin, Base):
+    __tablename__ = "technician_profiles"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
+    slug: Mapped[str] = mapped_column(String(180), unique=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(160), nullable=False, default="Electronics Repair Technician")
+    business_name: Mapped[str | None] = mapped_column(String(160))
+    specialization: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    bio: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    years_experience: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    category_slugs: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    skills: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    languages: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    certifications: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    service_modes: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    response_time: Mapped[str] = mapped_column(String(60), nullable=False, default="Within a few hours")
+    warranty_days: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    available_today: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    instant_booking: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    next_available: Mapped[str] = mapped_column(String(80), nullable=False, default="Tomorrow")
+    rating_average: Mapped[float] = mapped_column(Numeric(3, 2), nullable=False, default=0)
+    review_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completed_jobs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    verification_status: Mapped[VerificationStatus] = mapped_column(
+        enum_type(VerificationStatus, "verification_status"), nullable=False, default=VerificationStatus.PENDING
+    )
+    verification_note: Mapped[str | None] = mapped_column(String(1000))
+    verification_documents: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    verification_checks: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    verification_submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    payout_method: Mapped[str | None] = mapped_column(String(120))
+
+    user: Mapped[User] = relationship(back_populates="technician", lazy="joined")
+    services: Mapped[list[TechnicianService]] = relationship(
+        back_populates="technician", order_by="TechnicianService.sort_order", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (Index("ix_technicians_search", "verification_status", "available_today", "rating_average"),)
+
+
+class TechnicianService(TimestampMixin, Base):
+    __tablename__ = "technician_services"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    technician_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("technician_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    category_slug: Mapped[str | None] = mapped_column(String(100))
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    price_note: Mapped[str | None] = mapped_column(String(20))
+    duration: Mapped[str] = mapped_column(String(60), nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    technician: Mapped[TechnicianProfile] = relationship(back_populates="services")
+
+    __table_args__ = (CheckConstraint("price_cents >= 0", name="ck_service_price_positive"),)
+
+
+class SavedTechnician(Base):
+    __tablename__ = "saved_technicians"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    technician_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("technician_profiles.id", ondelete="CASCADE"), nullable=False)
+    created_at: Mapped[datetime] = created_col()
+
+    __table_args__ = (UniqueConstraint("customer_id", "technician_id", name="uq_saved_technician"),)
+
+
+# ----------------------------------------------------------------------- requests
+
+
+class RepairRequest(TimestampMixin, Base):
+    __tablename__ = "repair_requests"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    number: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    technician_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("technician_profiles.id", ondelete="RESTRICT"), nullable=False)
+    service_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("technician_services.id", ondelete="SET NULL"))
+    service_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    category_slug: Mapped[str] = mapped_column(String(100), nullable=False)
+    device: Mapped[str] = mapped_column(String(160), nullable=False)
+    issue: Mapped[str] = mapped_column(Text, nullable=False)
+    service_mode: Mapped[ServiceMode] = mapped_column(enum_type(ServiceMode, "service_mode"), nullable=False)
+    location: Mapped[str] = mapped_column(String(160), nullable=False)
+    preferred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    contact_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    contact: Mapped[str] = mapped_column(String(320), nullable=False)
+    estimate_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[RequestStatus] = mapped_column(
+        enum_type(RequestStatus, "request_status"), nullable=False, default=RequestStatus.PENDING, index=True
+    )
+    step: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    customer: Mapped[User] = relationship(foreign_keys=[customer_id], lazy="joined")
+    technician: Mapped[TechnicianProfile] = relationship(foreign_keys=[technician_id], lazy="joined")
+    updates: Mapped[list[RequestUpdate]] = relationship(order_by="desc(RequestUpdate.created_at)", cascade="all, delete-orphan")
+
+    @property
+    def code(self) -> str:
+        return f"REQ-{self.number}"
+
+    __table_args__ = (
+        Index("ix_requests_customer_created", "customer_id", "created_at"),
+        Index("ix_requests_technician_status", "technician_id", "status", "created_at"),
+        CheckConstraint("step >= 0 AND step <= 5", name="ck_request_step_range"),
+    )
+
+
+class RequestUpdate(Base):
+    __tablename__ = "request_updates"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="CASCADE"), nullable=False, index=True)
+    author_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    text: Mapped[str] = mapped_column(String(1000), nullable=False)
+    status: Mapped[RequestStatus | None] = mapped_column(enum_type(RequestStatus, "update_status"))
+    created_at: Mapped[datetime] = created_col()
+
+
+class Appointment(TimestampMixin, Base):
+    __tablename__ = "appointments"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="CASCADE"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    location: Mapped[str] = mapped_column(String(240), nullable=False, default="")
+    mode: Mapped[ServiceMode] = mapped_column(enum_type(ServiceMode, "appointment_mode"), nullable=False)
+    status: Mapped[AppointmentStatus] = mapped_column(
+        enum_type(AppointmentStatus, "appointment_status"), nullable=False, default=AppointmentStatus.SCHEDULED
+    )
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+
+    request: Mapped[RepairRequest] = relationship(lazy="joined")
+
+
+# ---------------------------------------------------------------------- messaging
+
+
+class Conversation(TimestampMixin, Base):
+    __tablename__ = "conversations"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    technician_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="SET NULL"))
+    last_message_at: Mapped[datetime] = created_col()
+
+    customer: Mapped[User] = relationship(foreign_keys=[customer_id], lazy="joined")
+    technician_user: Mapped[User] = relationship(foreign_keys=[technician_user_id], lazy="joined")
+    request: Mapped[RepairRequest | None] = relationship(lazy="joined")
+
+    __table_args__ = (UniqueConstraint("customer_id", "technician_user_id", "request_id", name="uq_conversation"),)
+
+
+class Message(Base):
+    __tablename__ = "messages"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    sender_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    body: Mapped[str] = mapped_column(String(5000), nullable=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_col()
+
+    __table_args__ = (Index("ix_messages_conversation_created", "conversation_id", "created_at"),)
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[NotificationKind] = mapped_column(enum_type(NotificationKind, "notification_kind"), nullable=False)
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    detail: Mapped[str] = mapped_column(String(1000), nullable=False)
+    link: Mapped[str | None] = mapped_column(String(200))
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_col()
+
+    __table_args__ = (Index("ix_notifications_user_created", "user_id", "created_at"),)
+
+
+# ------------------------------------------------------------------------ reviews
+
+
+class Review(TimestampMixin, Base):
+    __tablename__ = "reviews"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="SET NULL"), unique=True)
+    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    technician_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("technician_profiles.id", ondelete="CASCADE"), nullable=False)
+    device: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    rating: Mapped[int] = mapped_column(Integer, nullable=False)
+    comment: Mapped[str] = mapped_column(String(3000), nullable=False, default="")
+    reply: Mapped[str | None] = mapped_column(String(2000))
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[ReviewStatus] = mapped_column(enum_type(ReviewStatus, "review_status"), nullable=False, default=ReviewStatus.VISIBLE)
+    flag_reason: Mapped[str | None] = mapped_column(String(300))
+
+    customer: Mapped[User] = relationship(lazy="joined")
+    technician: Mapped[TechnicianProfile] = relationship(lazy="joined")
+
+    __table_args__ = (
+        Index("ix_reviews_technician_created", "technician_id", "created_at"),
+        CheckConstraint("rating >= 1 AND rating <= 5", name="ck_review_rating_range"),
+    )
+
+
+class Report(TimestampMixin, Base):
+    __tablename__ = "reports"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    reporter_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    target: Mapped[str] = mapped_column(String(200), nullable=False)
+    reason: Mapped[str] = mapped_column(String(200), nullable=False)
+    details: Mapped[str] = mapped_column(String(5000), nullable=False)
+    request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="SET NULL"))
+    status: Mapped[ReportStatus] = mapped_column(
+        enum_type(ReportStatus, "report_status"), nullable=False, default=ReportStatus.OPEN, index=True
+    )
+    resolution: Mapped[str | None] = mapped_column(String(2000))
+
+    reporter: Mapped[User] = relationship(lazy="joined")
+
+
+# ------------------------------------------------------------------------ payouts
+
+
+class Payout(Base):
+    __tablename__ = "payouts"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    number: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    technician_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("technician_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    jobs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    method: Mapped[str] = mapped_column(String(120), nullable=False)
+    status: Mapped[PayoutStatus] = mapped_column(enum_type(PayoutStatus, "payout_status"), nullable=False, default=PayoutStatus.PENDING)
+    created_at: Mapped[datetime] = created_col()
+
+    __table_args__ = (CheckConstraint("amount_cents > 0", name="ck_payout_positive"),)
+
+
+# ----------------------------------------------------------------------- activity
+
+
+class ActivityEvent(Base):
+    """Platform-wide audit/activity feed surfaced on the administrator dashboard."""
+
+    __tablename__ = "activity_events"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    action: Mapped[str] = mapped_column(String(80), nullable=False)
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    detail: Mapped[str] = mapped_column(String(1000), nullable=False)
+    tone: Mapped[ActivityTone] = mapped_column(enum_type(ActivityTone, "activity_tone"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
