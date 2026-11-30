@@ -1,0 +1,567 @@
+"""Request/response contracts. JSON is camelCase on the wire; Python stays snake_case."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from typing import Annotated, Generic, Literal, TypeVar
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic.alias_generators import to_camel
+
+from app.core.enums import (
+    AccountStatus,
+    AppointmentStatus,
+    NotificationKind,
+    PayoutStatus,
+    RequestStatus,
+    ReviewStatus,
+    ServiceMode,
+    UserRole,
+    VerificationStatus,
+)
+
+EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
+
+def _email(value: str) -> str:
+    value = value.strip().lower()
+    if not EMAIL_RE.match(value) or len(value) > 320:
+        raise ValueError("Enter a valid email address")
+    return value
+
+
+Email = Annotated[str, AfterValidator(_email)]
+Text80 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Text160 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+Password = Annotated[str, StringConstraints(min_length=8, max_length=128)]
+T = TypeVar("T")
+
+
+class Schema(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, from_attributes=True)
+
+
+class Page(Schema, Generic[T]):
+    items: list[T]
+    total: int
+    limit: int
+    offset: int
+
+
+class Ok(Schema):
+    message: str
+
+
+# --------------------------------------------------------------------------- auth
+
+
+class UserOut(Schema):
+    id: str
+    email: str
+    name: str
+    first_name: str
+    last_name: str
+    initials: str
+    phone: str | None
+    city: str | None
+    role: UserRole
+    status: AccountStatus
+    avatar_url: str | None
+    technician_slug: str | None = None
+    verification_status: VerificationStatus | None = None
+    preferences: dict
+    created_at: datetime
+
+
+class RegisterIn(Schema):
+    full_name: Text160
+    email: Email
+    password: Password
+    role: Literal["customer", "technician"] = "customer"
+    phone: str | None = Field(default=None, max_length=32)
+    city: str | None = Field(default=None, max_length=100)
+    specialties: list[str] = Field(default_factory=list, max_length=12)
+    experience_years: int | None = Field(default=None, ge=0, le=60)
+    bio: str | None = Field(default=None, max_length=2000)
+
+
+class LoginIn(Schema):
+    email: Email
+    password: str = Field(min_length=1, max_length=128)
+    remember_me: bool = True
+
+
+class AuthOut(Schema):
+    user: UserOut
+    access_token: str
+    token_type: str = "Bearer"
+    expires_in: int
+
+
+class ForgotPasswordIn(Schema):
+    email: Email
+
+
+class ForgotPasswordOut(Schema):
+    message: str
+    dev_token: str | None = None
+
+
+class ResetPasswordIn(Schema):
+    token: str = Field(min_length=20, max_length=256)
+    new_password: Password
+
+
+class ChangePasswordIn(Schema):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: Password
+
+
+class SessionOut(Schema):
+    id: str
+    device: str
+    ip_address: str | None
+    created_at: datetime
+    last_used_at: datetime
+    current: bool
+
+
+class ProfileUpdateIn(Schema):
+    full_name: Text160 | None = None
+    email: Email | None = None
+    phone: str | None = Field(default=None, max_length=32)
+    city: str | None = Field(default=None, max_length=100)
+    bio: str | None = Field(default=None, max_length=5000)
+    preferences: dict[str, bool] | None = None
+
+
+# ---------------------------------------------------------------------- catalogue
+
+
+class RepairPrice(Schema):
+    name: str
+    price: str
+    duration: str
+
+
+class CategoryOut(Schema):
+    id: str
+    name: str
+    short_name: str
+    description: str
+    starting_price: float
+    turnaround: str
+    common_fixes: list[str]
+    technician_count: int
+    repairs: list[RepairPrice]
+    popular_devices: list[str]
+    average_rating: float
+
+
+class ServiceItemOut(Schema):
+    id: str
+    name: str
+    price: float
+    price_label: str
+    duration: str
+    category: str | None
+
+
+class ReviewOut(Schema):
+    id: str
+    author: str
+    author_initials: str
+    rating: int
+    created_at: datetime
+    device: str
+    comment: str
+    reply: str | None
+    request_id: str | None
+    technician_id: str
+    technician_name: str
+    status: ReviewStatus
+
+
+class TechnicianCardOut(Schema):
+    id: str
+    name: str
+    avatar: str | None
+    title: str
+    location: str
+    verified: bool
+    rating: float
+    review_count: int
+    experience_years: int
+    completed_jobs: int
+    response_time: str
+    categories: list[str]
+    specialization: str
+    skills: list[str]
+    services: list[ServiceItemOut]
+    starting_price: float
+    available_today: bool
+    next_available: str
+    service_modes: list[ServiceMode]
+
+
+class TechnicianDetailOut(TechnicianCardOut):
+    bio: str
+    languages: list[str]
+    certifications: list[str]
+    rating_breakdown: list[int]
+    member_since: datetime
+    warranty_days: int
+    reviews: list[ReviewOut]
+
+
+class PlatformStatsOut(Schema):
+    devices_repaired: int
+    average_rating: float
+    verified_technicians: int
+    median_response: str
+    locations: list[str]
+
+
+# ----------------------------------------------------------------------- requests
+
+
+class RequestCreateIn(Schema):
+    technician_id: str = Field(min_length=1, max_length=180, description="Technician slug")
+    service_id: str | None = None
+    service_name: Text160
+    device: Text160
+    issue: str = Field(min_length=10, max_length=5000)
+    service_mode: ServiceMode
+    preferred_at: datetime | None = None
+    contact_name: Text160
+    contact: str = Field(min_length=5, max_length=320)
+    location: str | None = Field(default=None, max_length=160)
+
+
+class RequestUpdateOut(Schema):
+    id: str
+    text: str
+    created_at: datetime
+
+
+class RequestOut(Schema):
+    id: str
+    code: str
+    customer_id: str
+    customer_name: str
+    customer_initials: str
+    technician_id: str
+    technician_name: str
+    technician_avatar: str | None
+    device: str
+    service: str
+    category: str
+    location: str
+    mode: ServiceMode
+    issue: str
+    estimate: float
+    status: RequestStatus
+    step: int
+    preferred_at: datetime | None
+    contact_name: str | None = None
+    contact: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    has_review: bool
+    conversation_id: str | None
+    updates: list[RequestUpdateOut]
+
+
+class RequestStatusIn(Schema):
+    status: RequestStatus
+    note: str | None = Field(default=None, max_length=1000)
+    estimate: float | None = Field(default=None, ge=0, le=1_000_000)
+
+
+class RequestProgressIn(Schema):
+    text: str = Field(min_length=3, max_length=1000)
+    step: int | None = Field(default=None, ge=0, le=5)
+
+
+class ReviewCreateIn(Schema):
+    rating: int = Field(ge=1, le=5)
+    comment: str = Field(min_length=10, max_length=3000)
+
+
+# ------------------------------------------------------------------- appointments
+
+
+class AppointmentOut(Schema):
+    id: str
+    request_id: str
+    request_code: str
+    title: str
+    with_name: str
+    with_avatar: str | None
+    with_initials: str
+    starts_at: datetime
+    duration_minutes: int
+    location: str
+    mode: ServiceMode
+    status: AppointmentStatus
+
+
+class AppointmentCreateIn(Schema):
+    title: Text160
+    starts_at: datetime
+    duration_minutes: int = Field(default=60, ge=10, le=720)
+    location: str = Field(default="", max_length=240)
+    mode: ServiceMode | None = None
+
+
+class AppointmentUpdateIn(Schema):
+    starts_at: datetime | None = None
+    duration_minutes: int | None = Field(default=None, ge=10, le=720)
+    status: AppointmentStatus | None = None
+
+
+# ---------------------------------------------------------------------- messaging
+
+
+class MessageOut(Schema):
+    id: str
+    sender_id: str
+    mine: bool
+    body: str
+    created_at: datetime
+
+
+class ConversationOut(Schema):
+    id: str
+    name: str
+    avatar: str | None
+    initials: str
+    subtitle: str
+    online: bool
+    unread: int
+    last_message_at: datetime
+    request_id: str | None
+    request_code: str | None
+    last_message: str | None
+
+
+class ConversationStartIn(Schema):
+    technician_id: str | None = Field(default=None, description="Technician slug (customers)")
+    request_id: str | None = None
+
+
+class MessageCreateIn(Schema):
+    body: str = Field(min_length=1, max_length=5000)
+
+
+# ------------------------------------------------------------------ notifications
+
+
+class NotificationOut(Schema):
+    id: str
+    kind: NotificationKind
+    title: str
+    detail: str
+    link: str | None
+    unread: bool
+    created_at: datetime
+
+
+# ---------------------------------------------------------------- technician self
+
+
+class ServiceIn(Schema):
+    name: Text160
+    price: float = Field(ge=0, le=1_000_000)
+    duration: str = Field(min_length=1, max_length=60)
+    category: str | None = Field(default=None, max_length=100)
+
+
+class TechnicianSelfUpdateIn(Schema):
+    title: str | None = Field(default=None, min_length=2, max_length=160)
+    business_name: str | None = Field(default=None, max_length=160)
+    specialization: str | None = Field(default=None, max_length=200)
+    bio: str | None = Field(default=None, max_length=5000)
+    years_experience: int | None = Field(default=None, ge=0, le=60)
+    categories: list[str] | None = Field(default=None, max_length=12)
+    skills: list[str] | None = Field(default=None, max_length=30)
+    languages: list[str] | None = Field(default=None, max_length=15)
+    service_modes: list[ServiceMode] | None = Field(default=None, max_length=3)
+    available_today: bool | None = None
+    instant_booking: bool | None = None
+    next_available: str | None = Field(default=None, max_length=80)
+    warranty_days: int | None = Field(default=None, ge=0, le=730)
+
+
+class TechnicianSelfOut(TechnicianDetailOut):
+    profile_id: str
+    business_name: str | None
+    instant_booking: bool
+    verification_status: VerificationStatus
+    verification_note: str | None
+    payout_method: str | None
+
+
+class EarningsPoint(Schema):
+    label: str
+    earnings: float
+    jobs: int
+
+
+class PayoutOut(Schema):
+    id: str
+    code: str
+    created_at: datetime
+    jobs: int
+    amount: float
+    method: str
+    status: PayoutStatus
+
+
+class EarningsOut(Schema):
+    available_balance: float
+    pending_payouts: float
+    lifetime_earnings: float
+    this_month: float
+    last_month: float
+    jobs_this_month: int
+    average_job_value: float
+    platform_fee_percent: int
+    monthly: list[EarningsPoint]
+    weekly: list[EarningsPoint]
+    payouts: list[PayoutOut]
+
+
+class WithdrawIn(Schema):
+    amount: float = Field(ge=20, le=1_000_000)
+
+
+class ReplyIn(Schema):
+    reply: str = Field(min_length=3, max_length=2000)
+
+
+class FlagIn(Schema):
+    reason: str = Field(min_length=3, max_length=300)
+
+
+class ReportIn(Schema):
+    target: str = Field(min_length=2, max_length=200)
+    reason: str = Field(min_length=3, max_length=200)
+    details: str = Field(min_length=10, max_length=5000)
+    request_id: str | None = None
+
+
+# -------------------------------------------------------------------------- admin
+
+
+class SeriesPoint(Schema):
+    label: str
+    value: float
+    secondary: float = 0
+
+
+class CategoryShare(Schema):
+    category: str
+    label: str
+    requests: int
+
+
+class AdminStatsOut(Schema):
+    total_customers: int
+    customers_this_month: int
+    active_technicians: int
+    technician_cities: int
+    total_requests: int
+    requests_this_month: int
+    completed_requests: int
+    completion_rate: float
+    pending_verifications: int
+    verified_technicians: int
+    verified_share: float
+    open_moderation: int
+    gross_volume: float
+    weekly_volume: list[SeriesPoint]
+    weekly_change: float
+    monthly_growth: list[SeriesPoint]
+    category_distribution: list[CategoryShare]
+
+
+class AdminUserOut(Schema):
+    id: str
+    name: str
+    initials: str
+    email: str
+    role: UserRole
+    location: str
+    joined: datetime
+    verification: VerificationStatus
+    status: AccountStatus
+    requests: int
+    technician_slug: str | None
+
+
+class AccountStatusIn(Schema):
+    status: AccountStatus
+    reason: str = Field(min_length=3, max_length=1000)
+
+
+class VerificationOut(Schema):
+    id: str
+    user_id: str
+    technician_slug: str
+    name: str
+    initials: str
+    email: str
+    avatar: str | None
+    location: str
+    specialty: str
+    experience_years: int
+    submitted_at: datetime | None
+    documents: list[dict]
+    note: str | None
+    checks: list[dict]
+    status: VerificationStatus
+
+
+class VerificationDecisionIn(Schema):
+    status: Literal["verified", "rejected", "pending"]
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class AdminRequestOut(Schema):
+    id: str
+    code: str
+    customer: str
+    technician: str
+    device: str
+    category: str
+    city: str
+    created_at: datetime
+    amount: float
+    status: RequestStatus
+
+
+class ModerationItemOut(Schema):
+    id: str
+    kind: Literal["review", "report"]
+    author: str
+    target: str
+    rating: int | None
+    reason: str
+    excerpt: str
+    created_at: datetime
+
+
+class ModerationActionIn(Schema):
+    action: Literal["approve", "hide", "resolve", "dismiss"]
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class ActivityOut(Schema):
+    id: str
+    action: str
+    title: str
+    detail: str
+    tone: str
+    created_at: datetime
