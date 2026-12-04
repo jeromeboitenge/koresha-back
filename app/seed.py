@@ -890,7 +890,7 @@ class Seeder:
                 ("customer", "Thanks Marcus! Any chance my files are recoverable?", ago(days=3, hours=5, minutes=45)),
                 ("tech", "The SSD is soldered but it looks healthy. Once the power rail is fixed your data should be intact.", ago(days=3)),
                 ("tech", "Good news — the board is powering on now. Running stress tests.", ago(minutes=40)),
-                ("tech", "Should be ready for pickup in two days 👍", ago(minutes=38)),
+                ("tech", "Should be ready for pickup in two days.", ago(minutes=38)),
             ],
             unread_for="customer",
             unread=2,
