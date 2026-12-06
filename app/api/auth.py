@@ -29,6 +29,8 @@ from app.core.security import (
 )
 from app.models import PasswordResetToken, RefreshToken, TechnicianProfile, User, UserSession
 from app.services.core import log_activity, notify_admins, user_out
+from app.services.email import EmailDeliveryError
+from app.services.verification import issue_code, verify_code
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 log = logging.getLogger("koresha.auth")
@@ -163,7 +165,46 @@ def register(request: Request, response: Response, data: s.RegisterIn, db: DB):
         log_activity(db, "user.registered", "New customer", f"{user.name} created a customer account.", ActivityTone.BRAND, user.id)
     db.flush()
     db.refresh(user)
-    return _issue(db, request, response, user)
+    dev_code = None
+    if is_tech:
+        # Email the verification code now. A delivery failure must not lose the account:
+        # the technician can request a new code from the onboarding screen.
+        try:
+            code = issue_code(db, user, enforce_cooldown=False)
+            dev_code = code if get_settings().allow_dev_tokens else None
+        except EmailDeliveryError:
+            log.exception("Could not send the verification email to user %s", user.id)
+    auth = _issue(db, request, response, user)
+    auth.dev_code = dev_code
+    return auth
+
+
+@router.post("/email/send", response_model=s.EmailCodeOut)
+@limiter.limit("5/hour")
+def send_email_code(request: Request, user: CurrentUser, db: DB):
+    if user.email_verified:
+        return s.EmailCodeOut(message="Your email is already verified.")
+    try:
+        code = issue_code(db, user)
+    except EmailDeliveryError as exc:
+        db.rollback()
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "We couldn't send the email right now. Try again shortly.") from exc
+    db.commit()
+    return s.EmailCodeOut(
+        message=f"We sent a new code to {user.email}.",
+        dev_code=code if get_settings().allow_dev_tokens else None,
+    )
+
+
+@router.post("/email/verify", response_model=s.UserOut)
+@limiter.limit("20/hour")
+def verify_email(request: Request, data: s.VerifyEmailIn, user: CurrentUser, db: DB):
+    verify_code(db, user, data.code)
+    if user.role == UserRole.TECHNICIAN:
+        log_activity(db, "user.email_verified", "Email verified", f"{user.name} confirmed their email.", ActivityTone.BRAND, user.id)
+    db.commit()
+    db.refresh(user)
+    return user_out(user)
 
 
 @router.post("/login", response_model=s.AuthOut)
