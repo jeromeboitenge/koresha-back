@@ -10,6 +10,7 @@ the password in DEMO_PASSWORD.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import random
 import re
@@ -58,6 +59,17 @@ DEMO_PASSWORD = "Koresha#2026"
 DATA = json.loads((Path(__file__).parent / "seed_data" / "marketplace.json").read_text())
 rng = random.Random(2026)
 NOW = utcnow().replace(second=0, microsecond=0)
+
+
+def initials_avatar(initials: str) -> str:
+    """Small SVG avatar (as a data URL) for demo applicants who have "uploaded" a photo."""
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">'
+        '<rect width="96" height="96" fill="#4c1d95"/>'
+        '<text x="48" y="58" font-family="Arial,sans-serif" font-size="34" font-weight="700" '
+        f'fill="#fff" text-anchor="middle">{initials}</text></svg>'
+    )
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
 
 
 def ago(days: float = 0, hours: float = 0, minutes: float = 0) -> datetime:
@@ -116,6 +128,7 @@ class Seeder:
             role=role,
             city=city,
             avatar_url=avatar,
+            email_verified_at=created or utcnow(),
             status=status,
             preferences={"requestUpdates": True, "messages": True, "reminders": True, "marketing": False},
             last_seen_at=ago(minutes=seen_minutes_ago) if seen_minutes_ago is not None else ago(days=2),
@@ -243,6 +256,15 @@ class Seeder:
 
     def technicians(self) -> None:
         phones = {"marcus-vance": "(512) 555-0122"}
+        # Workshop coordinates near each demo technician's city centre, for the profile map.
+        workshops = {
+            "marcus-vance": (30.2672, -97.7431),
+            "elena-rostova": (47.6062, -122.3321),
+            "amara-mensah": (41.8781, -87.6298),
+            "david-okafor": (33.7490, -84.3880),
+            "kenji-sato": (39.7392, -104.9903),
+            "sofia-morales": (30.2849, -97.7341),
+        }
         for t in DATA["TECHNICIANS"]:
             user = self.user(
                 t["name"],
@@ -273,6 +295,9 @@ class Seeder:
                 completed_jobs=t["completedJobs"],
                 verification_status=VerificationStatus.VERIFIED if verified else VerificationStatus.PENDING,
                 verified_at=user.created_at + timedelta(days=2) if verified else None,
+                latitude=workshops.get(t["id"], (None, None))[0],
+                longitude=workshops.get(t["id"], (None, None))[1],
+                location_accuracy_m=25.0 if t["id"] in workshops else None,
                 verification_submitted_at=ago(minutes=18) if not verified else user.created_at,
                 business_name={"marcus-vance": "Vance Repair Lab LLC"}.get(t["id"]),
                 payout_method="Chase Business Checking •••• 4021" if t["id"] == "marcus-vance" else "Bank account •••• 7710",
@@ -309,7 +334,9 @@ class Seeder:
             self.db.refresh(profile)
             self.techs[t["id"]] = profile
 
-        # Applicants who are not yet visible in the marketplace data set.
+        # Applicants who are not yet visible in the marketplace data set. Noah has finished onboarding
+        # (photo + workshop location) and can be approved; Hiro is still onboarding.
+        onboarded = {"Noah Alvarez": (33.4255, -111.9400)}
         for name, city, specialty, years, docs, note, checks, submitted in (
             (
                 "Noah Alvarez",
@@ -340,6 +367,9 @@ class Seeder:
             ),
         ):
             user = self.user(name, UserRole.TECHNICIAN, city, created=submitted, phone="(555) 555-0142")
+            workshop = onboarded.get(name)
+            if workshop:
+                user.avatar_url = initials_avatar(user.initials)
             profile = TechnicianProfile(
                 user_id=user.id,
                 slug=name.lower().replace(" ", "-"),
@@ -360,6 +390,9 @@ class Seeder:
                 ],
                 available_today=False,
                 next_available="After verification",
+                latitude=workshop[0] if workshop else None,
+                longitude=workshop[1] if workshop else None,
+                location_accuracy_m=18.0 if workshop else None,
             )
             self.db.add(profile)
             self.db.flush()
