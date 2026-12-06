@@ -25,6 +25,15 @@ class Settings(BaseSettings):
     jwt_issuer: str = "koresha-api"
     jwt_audience: str = "koresha-client"
 
+    @field_validator("database_url")
+    @classmethod
+    def use_psycopg_driver(cls, value: str) -> str:
+        """Hosts such as Neon and Render hand out postgres:// or postgresql:// URLs; use psycopg 3."""
+        for prefix in ("postgres://", "postgresql://"):
+            if value.startswith(prefix):
+                return "postgresql+psycopg://" + value[len(prefix) :]
+        return value
+
     @field_validator("cookie_samesite")
     @classmethod
     def valid_samesite(cls, value: str) -> str:
