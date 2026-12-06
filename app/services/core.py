@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app import schemas as s
 from app.core.enums import (
+    AccountStatus,
     ActivityTone,
     NotificationKind,
     RequestStatus,
@@ -32,6 +33,7 @@ from app.models import (
     TechnicianService,
     User,
 )
+from app.services.notify_email import PendingEmail, queue_email
 
 ONLINE_WINDOW = timedelta(minutes=5)
 T = TypeVar("T")
@@ -73,17 +75,50 @@ def with_unique_number(db: Session, model, build: Callable[[int], T], attempts: 
 # ---------------------------------------------------------------- notifications
 
 
-def notify(db: Session, user_id: uuid.UUID, kind: NotificationKind, title: str, detail: str, link: str | None = None) -> None:
+def notify(
+    db: Session,
+    user_id: uuid.UUID,
+    kind: NotificationKind,
+    title: str,
+    detail: str,
+    link: str | None = None,
+    *,
+    email: bool = True,
+) -> None:
+    """In-app notification, plus an email copy (sent after commit, if the user's preferences allow)."""
     db.add(Notification(user_id=user_id, kind=kind, title=title[:180], detail=detail[:1000], link=link))
+    if email:
+        queue_email(db, PendingEmail(user_id=user_id, kind=kind, title=title[:180], detail=detail[:1000], link=link))
 
 
 def log_activity(db: Session, action: str, title: str, detail: str, tone: ActivityTone, actor_id: uuid.UUID | None = None) -> None:
     db.add(ActivityEvent(action=action, title=title[:180], detail=detail[:1000], tone=tone, actor_id=actor_id))
 
 
-def notify_admins(db: Session, kind: NotificationKind, title: str, detail: str, link: str | None = None) -> None:
-    for admin_id in db.scalars(select(User.id).where(User.role == UserRole.ADMIN)):
-        notify(db, admin_id, kind, title, detail, link)
+def notify_admins(db: Session, kind: NotificationKind, title: str, detail: str, link: str | None = None, *, email: bool = True) -> None:
+    for admin_id in db.scalars(select(User.id).where(User.role == UserRole.ADMIN, User.status == AccountStatus.ACTIVE)):
+        notify(db, admin_id, kind, title, detail, link, email=email)
+
+
+def announce_if_onboarded(db: Session, tech: TechnicianProfile, was_complete: bool) -> None:
+    """Tell admins (in-app and by email) once a technician finishes onboarding and can be reviewed."""
+    if was_complete or not tech.onboarding_complete:
+        return
+    notify_admins(
+        db,
+        NotificationKind.VERIFICATION,
+        "Technician ready for review",
+        f"{tech.user.name} confirmed their email, added a photo and pinned their workshop.",
+        "/admin/dashboard?section=verifications",
+    )
+    log_activity(
+        db,
+        "verification.ready",
+        "Ready for review",
+        f"{tech.user.name} finished onboarding.",
+        ActivityTone.AMBER,
+        tech.user_id,
+    )
 
 
 # --------------------------------------------------------------------- ratings

@@ -172,3 +172,12 @@ def test_cloudinary_signed_upload(monkeypatch):
     expected = hashlib.sha1(("&".join(f"{k}={signed[k]}" for k in sorted(signed)) + "s3cret").encode()).hexdigest()
     assert form["signature"] == expected
     assert url == "https://res.cloudinary.com/demo-cloud/image/upload/c_fill,g_face,w_400,h_400,q_auto,f_auto/v1/koresha/profiles/u1.jpg"
+
+
+def test_password_reset_unavailable_in_production_without_email(client, monkeypatch):
+    from app.api import auth as auth_api
+
+    settings = Settings(app_env="production", secret_key="x" * 40, cookie_secure=True, allow_dev_tokens=False)
+    monkeypatch.setattr(auth_api, "get_settings", lambda: settings)
+    r = client.post(f"{API}/auth/password/forgot", json={"email": "someone@example.com"})
+    assert r.status_code == 503

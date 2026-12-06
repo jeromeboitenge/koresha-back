@@ -27,10 +27,10 @@ from app.core.security import (
     utcnow,
     verify_password,
 )
-from app.models import PasswordResetToken, RefreshToken, TechnicianProfile, User, UserSession
-from app.services.core import log_activity, notify_admins, user_out
+from app.models import CodePurpose, RefreshToken, TechnicianProfile, User, UserSession
+from app.services.core import announce_if_onboarded, log_activity, notify_admins, user_out
 from app.services.email import EmailDeliveryError
-from app.services.verification import issue_code, verify_code
+from app.services.verification import CodeCooldown, consume_code, issue_code, verify_code
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 log = logging.getLogger("koresha.auth")
@@ -158,8 +158,9 @@ def register(request: Request, response: Response, data: s.RegisterIn, db: DB):
             db,
             NotificationKind.VERIFICATION,
             "New technician application",
-            f"{user.name} ({data.city}) is waiting for verification.",
+            f"{user.name} ({data.city}) signed up and is completing onboarding.",
             "/admin/dashboard?section=verifications",
+            email=False,  # admins are emailed once onboarding is complete
         )
     else:
         log_activity(db, "user.registered", "New customer", f"{user.name} created a customer account.", ActivityTone.BRAND, user.id)
@@ -186,6 +187,8 @@ def send_email_code(request: Request, user: CurrentUser, db: DB):
         return s.EmailCodeOut(message="Your email is already verified.")
     try:
         code = issue_code(db, user)
+    except CodeCooldown as wait:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, f"Please wait {wait.wait} seconds before requesting a new code") from None
     except EmailDeliveryError as exc:
         db.rollback()
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "We couldn't send the email right now. Try again shortly.") from exc
@@ -199,7 +202,11 @@ def send_email_code(request: Request, user: CurrentUser, db: DB):
 @router.post("/email/verify", response_model=s.UserOut)
 @limiter.limit("20/hour")
 def verify_email(request: Request, data: s.VerifyEmailIn, user: CurrentUser, db: DB):
+    tech = user.technician if user.role == UserRole.TECHNICIAN else None
+    was_complete = tech.onboarding_complete if tech else True
     verify_code(db, user, data.code)
+    if tech is not None:
+        announce_if_onboarded(db, tech, was_complete)
     if user.role == UserRole.TECHNICIAN:
         log_activity(db, "user.email_verified", "Email verified", f"{user.name} confirmed their email.", ActivityTone.BRAND, user.id)
     db.commit()
@@ -286,33 +293,47 @@ def me(user: CurrentUser):
 @router.post("/password/forgot", response_model=s.ForgotPasswordOut)
 @limiter.limit("5/hour")
 def forgot_password(request: Request, data: s.ForgotPasswordIn, db: DB):
-    message = "If an account exists for that email, a reset link is on its way."
+    """Email a six-digit reset code. The answer is the same whether or not the account exists."""
+    settings = get_settings()
+    if settings.is_production and not settings.email_enabled:
+        # A configuration problem, reported the same way for every address (reveals no accounts).
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Password reset emails are unavailable right now. Try again later.")
+    message = "If an account exists for that email, we've sent a 6-digit code to it."
     user = db.scalar(select(User).where(User.email == data.email))
     if user is None or user.status != AccountStatus.ACTIVE:
         return s.ForgotPasswordOut(message=message)
-    raw = new_opaque_token()
-    db.add(PasswordResetToken(user_id=user.id, token_hash=hash_token(raw), expires_at=utcnow() + timedelta(hours=1)))
+    try:
+        code = issue_code(db, user, CodePurpose.RESET_PASSWORD)
+    except CodeCooldown:
+        # A code was just sent; keep the same answer so the cooldown doesn't reveal the account.
+        return s.ForgotPasswordOut(message=message)
+    except EmailDeliveryError:
+        db.rollback()
+        log.exception("Could not send the password reset email to user %s", user.id)
+        return s.ForgotPasswordOut(message=message)
     db.commit()
-    # No mail transport is configured; the link is logged for operators. Wire SMTP here in production.
-    log.info("Password reset requested for user %s", user.id)
-    settings = get_settings()
-    return s.ForgotPasswordOut(message=message, dev_token=raw if settings.allow_dev_tokens else None)
+    log.info("Password reset code sent to user %s", user.id)
+    return s.ForgotPasswordOut(message=message, dev_code=code if settings.allow_dev_tokens else None)
 
 
 @router.post("/password/reset", response_model=s.Ok)
 @limiter.limit("10/hour")
 def reset_password(request: Request, data: s.ResetPasswordIn, db: DB):
-    token = db.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == hash_token(data.token)))
+    user = db.scalar(select(User).where(User.email == data.email))
+    if user is not None and user.status != AccountStatus.ACTIVE:
+        user = None  # suspended accounts can't reset; same error as a wrong code
+    consume_code(db, user, data.code, CodePurpose.RESET_PASSWORD)
+    if user is None:  # unreachable: consume_code rejects a missing user
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code is incorrect or has expired. Request a new one.")
     now = utcnow()
-    if token is None or token.used_at is not None or aware(token.expires_at) < now:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This reset link is invalid or has expired")
-    user = db.get(User, token.user_id)
-    if user is None:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This reset link is invalid or has expired")
     user.password_hash = hash_password(data.new_password)
-    token.used_at = now
+    # Reading the emailed code proves the address belongs to them.
+    if user.email_verified_at is None:
+        user.email_verified_at = now
+    # Sign out every device: whoever knew the old password loses access.
     db.execute(update(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None)).values(revoked_at=now))
     db.commit()
+    log.info("Password reset for user %s", user.id)
     return s.Ok(message="Password updated. You can now sign in.")
 
 

@@ -267,7 +267,10 @@ def send_message(conversation_id: str, data: s.MessageCreateIn, user: CurrentUse
         )
     )
     if existing is None:
-        notify(db, recipient, NotificationKind.MESSAGE, f"New message from {user.first_name}", f"“{body[:140]}”", link)
+        # Email only if they're away; someone online sees it in the app straight away.
+        recipient_user = db.get(User, recipient)
+        away = recipient_user is not None and not is_online(recipient_user)
+        notify(db, recipient, NotificationKind.MESSAGE, f"New message from {user.first_name}", f"“{body[:140]}”", link, email=away)
     db.commit()
     db.refresh(msg)
     return s.MessageOut(id=str(msg.id), sender_id=str(user.id), mine=True, body=msg.body, created_at=msg.created_at)
