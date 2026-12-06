@@ -26,6 +26,7 @@ def _listed():
         .join(User, User.id == TechnicianProfile.user_id)
         .where(
             User.status == AccountStatus.ACTIVE,
+            User.email_verified_at.is_not(None),
             TechnicianProfile.verification_status.in_(LISTED_STATUSES),
             TechnicianProfile.services.any(),
         )
