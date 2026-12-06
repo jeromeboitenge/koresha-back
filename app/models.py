@@ -120,12 +120,19 @@ class RefreshToken(Base):
     created_at: Mapped[datetime] = created_col()
 
 
+class CodePurpose:
+    VERIFY_EMAIL = "verify_email"
+    RESET_PASSWORD = "reset_password"
+
+
 class EmailVerificationCode(Base):
-    """Six-digit code emailed to confirm an address. Only the hash is stored; a new code replaces old ones."""
+    """Six-digit code emailed to the user. Only the hash is stored; a new code replaces older ones of the
+    same purpose, so an email-verification code can never reset a password and vice versa."""
 
     __tablename__ = "email_verification_codes"
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    purpose: Mapped[str] = mapped_column(String(24), nullable=False, default=CodePurpose.VERIFY_EMAIL)
     code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
