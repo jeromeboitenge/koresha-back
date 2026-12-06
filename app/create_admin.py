@@ -14,7 +14,7 @@ from sqlalchemy import select
 
 from app.core.db import SessionLocal
 from app.core.enums import AccountStatus, UserRole
-from app.core.security import hash_password
+from app.core.security import hash_password, utcnow
 from app.models import User
 from app.schemas import _email
 
@@ -43,6 +43,8 @@ def main() -> None:
             action = "Updated"
         user.role = UserRole.ADMIN
         user.status = AccountStatus.ACTIVE
+        if user.email_verified_at is None:
+            user.email_verified_at = utcnow()
         user.password_hash = hash_password(password)
         db.commit()
     print(f"{action} administrator {email}")
