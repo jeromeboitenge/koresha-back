@@ -9,6 +9,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -75,7 +76,9 @@ class User(TimestampMixin, Base):
     role: Mapped[UserRole] = mapped_column(enum_type(UserRole, "user_role"), nullable=False, index=True)
     status: Mapped[AccountStatus] = mapped_column(enum_type(AccountStatus, "account_status"), nullable=False, default=AccountStatus.ACTIVE)
     city: Mapped[str | None] = mapped_column(String(100))
-    avatar_url: Mapped[str | None] = mapped_column(String(500))
+    # Text: holds a Cloudinary URL, or an inline data URL when no image host is configured (dev).
+    avatar_url: Mapped[str | None] = mapped_column(Text)
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     preferences: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status_reason: Mapped[str | None] = mapped_column(String(1000))
@@ -89,6 +92,10 @@ class User(TimestampMixin, Base):
     @property
     def initials(self) -> str:
         return "".join(part[0] for part in self.name.split()[:2]).upper()
+
+    @property
+    def email_verified(self) -> bool:
+        return self.email_verified_at is not None
 
 
 class UserSession(Base):
@@ -110,6 +117,19 @@ class RefreshToken(Base):
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_col()
+
+
+class EmailVerificationCode(Base):
+    """Six-digit code emailed to confirm an address. Only the hash is stored; a new code replaces old ones."""
+
+    __tablename__ = "email_verification_codes"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = created_col()
 
 
@@ -174,6 +194,10 @@ class TechnicianProfile(TimestampMixin, Base):
     verification_submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     payout_method: Mapped[str | None] = mapped_column(String(120))
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    location_accuracy_m: Mapped[float | None] = mapped_column(Float)
+    location_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     user: Mapped[User] = relationship(back_populates="technician", lazy="joined")
     services: Mapped[list[TechnicianService]] = relationship(
@@ -181,6 +205,15 @@ class TechnicianProfile(TimestampMixin, Base):
     )
 
     __table_args__ = (Index("ix_technicians_search", "verification_status", "available_today", "rating_average"),)
+
+    @property
+    def has_location(self) -> bool:
+        return self.latitude is not None and self.longitude is not None
+
+    @property
+    def onboarding_complete(self) -> bool:
+        """Email confirmed, photo uploaded and workplace located: required before an admin can approve."""
+        return self.user.email_verified and bool(self.user.avatar_url) and self.has_location
 
 
 class TechnicianService(TimestampMixin, Base):
