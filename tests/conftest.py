@@ -37,6 +37,14 @@ def seeded_db():
     yield
 
 
+@pytest.fixture(autouse=True)
+def no_background_emails(monkeypatch):
+    """Tests don't send notification emails unless they opt in (see test_notifications.py)."""
+    from app.services import notify_email
+
+    monkeypatch.setattr(notify_email, "dispatch", lambda job: None)
+
+
 @pytest.fixture
 def client():
     return TestClient(app, headers={"X-Koresha-Client": "web"})
