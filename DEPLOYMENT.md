@@ -1,0 +1,94 @@
+# Deploying Koresha
+
+The API runs on **Render** (free web service, built from the `Dockerfile`), the database on
+**Neon** (free PostgreSQL), and the website on **Vercel**. The website forwards `/api/v1/*` to the
+API, so the browser only ever talks to the Vercel address and the login cookie keeps working in
+every browser, including Safari and iPhones.
+
+```
+Browser ──► https://koreshi.vercel.app ──/api/v1/*──► https://koresha-api.onrender.com ──► Neon
+```
+
+Allow about 30 minutes. You need accounts on Neon, Render and Vercel (sign in with GitHub).
+
+---
+
+## 1. Create the database (Neon)
+
+1. Go to <https://neon.tech> → **New project**. Name it `koresha`, pick the region closest to your
+   users (for example *AWS Europe (Frankfurt)*), PostgreSQL 17.
+2. On the project dashboard click **Connect**, keep the **default** branch and database, and copy
+   the connection string. It looks like:
+
+   ```
+   postgresql://neondb_owner:xxxx@ep-xxxx.eu-central-1.aws.neon.tech/neondb?sslmode=require
+   ```
+
+   Keep it private: it contains the database password.
+
+## 2. Create the tables and load the demo data (from your computer)
+
+Render's free plan has no command line, so run this once from this folder:
+
+```sh
+cd backend
+export DATABASE_URL='paste-the-neon-connection-string-here'
+.venv/bin/alembic upgrade head      # creates the tables
+.venv/bin/python -m app.seed         # loads the demo data (refuses if users already exist)
+unset DATABASE_URL
+```
+
+The demo logins (password `Koresha#2026`) are `jordan.ellis@demo.koresha` (customer),
+`marcus.vance@demo.koresha` (technician) and `claire.sutton@demo.koresha` (administrator).
+Anyone who knows them can sign in, so use this database for demos only.
+
+## 3. Deploy the API (Render)
+
+1. Go to <https://dashboard.render.com> → **New +** → **Blueprint**, connect GitHub and pick the
+   `koresha-back` repository. Render reads `render.yaml` and proposes a web service called
+   `koresha-api`.
+2. It asks for one value, `DATABASE_URL`: paste the Neon connection string from step 1.
+3. Click **Apply**. The first build takes a few minutes. When it shows **Live**, open
+   `https://koresha-api.onrender.com/health` (use the address Render shows); it should answer
+   `{"status":"ok"}`.
+
+Everything else is already set in `render.yaml`: production mode, a generated `SECRET_KEY`,
+`FRONTEND_ORIGINS=https://koreshi.vercel.app`, secure cookies, dev tokens off, and trusting proxy
+headers so rate limits apply per visitor. If the site moves to another address, update
+`FRONTEND_ORIGINS` in `render.yaml` and push.
+
+## 4. Point the website at the API (Vercel)
+
+In Vercel → your project → **Settings → Environment Variables**, add these for **Production**
+(and **Preview** if you want preview deployments to work):
+
+| Name | Value |
+| --- | --- |
+| `VITE_API_URL` | `/api/v1` |
+| `API_PROXY_TARGET` | your Render address, e.g. `https://koresha-api.onrender.com` |
+| `VITE_SITE_URL` | `https://koreshi.vercel.app` |
+| `VITE_SHOW_DEMO_ACCOUNTS` | `true` while you are demoing, `false` for a real launch |
+
+Then **Deployments → ⋯ → Redeploy** so the new values are built in.
+
+## 5. Check it works
+
+1. Open <https://koreshi.vercel.app>: technicians and categories load.
+2. Sign in with a demo account, reload the page: you stay signed in.
+3. Open the dashboard and sign out.
+
+## Good to know
+
+- **First visit can be slow.** Render's free service sleeps after 15 minutes without traffic; the
+  next request wakes it in roughly 30–60 seconds. Upgrading the service to *Starter* (about
+  $7/month) keeps it awake.
+- **Automatic deploys.** Every push to `main` redeploys the API (`autoDeploy` in `render.yaml`).
+  New migrations run on start.
+- **Email.** Password-reset emails are not wired up yet; see "Not yet implemented" in the README.
+- **Starting fresh for real users.** Create a new Neon database, run only
+  `alembic upgrade head` (skip the seed), then create your administrator with
+  `.venv/bin/python -m app.create_admin you@example.com "Your Name"` (it asks for a password),
+  and set `VITE_SHOW_DEMO_ACCOUNTS=false`.
+- **Later, with your own domain** (for example `koresha.com`): you can keep this setup, or serve the
+  API at `api.koresha.com` and the site at `koresha.com`; then set `VITE_API_URL` to the API's
+  full address and add the site to `FRONTEND_ORIGINS`.
