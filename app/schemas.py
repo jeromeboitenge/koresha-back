@@ -128,11 +128,13 @@ class ForgotPasswordIn(Schema):
 
 class ForgotPasswordOut(Schema):
     message: str
-    dev_token: str | None = None
+    # Development only (ALLOW_DEV_TOKENS): the emailed code.
+    dev_code: str | None = None
 
 
 class ResetPasswordIn(Schema):
-    token: str = Field(min_length=20, max_length=256)
+    email: Email
+    code: str = Field(pattern=r"^\s*\d{6}\s*$")
     new_password: Password
 
 
