@@ -68,6 +68,7 @@ class UserOut(Schema):
     role: UserRole
     status: AccountStatus
     avatar_url: str | None
+    email_verified: bool = False
     technician_slug: str | None = None
     verification_status: VerificationStatus | None = None
     preferences: dict
@@ -97,6 +98,28 @@ class AuthOut(Schema):
     access_token: str
     token_type: str = "Bearer"
     expires_in: int
+    # Development only (ALLOW_DEV_TOKENS): the email code, since no mail may be configured locally.
+    dev_code: str | None = None
+
+
+class EmailCodeOut(Schema):
+    message: str
+    dev_code: str | None = None
+
+
+class VerifyEmailIn(Schema):
+    code: str = Field(pattern=r"^\s*\d{6}\s*$")
+
+
+class PhotoIn(Schema):
+    # data:image/jpeg;base64,... — the browser resizes before upload, so this stays small.
+    image: str = Field(min_length=32, max_length=3_000_000)
+
+
+class LocationIn(Schema):
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy: float | None = Field(default=None, ge=0, le=100_000)
 
 
 class ForgotPasswordIn(Schema):
@@ -206,6 +229,8 @@ class TechnicianCardOut(Schema):
 
 
 class TechnicianDetailOut(TechnicianCardOut):
+    latitude: float | None = None
+    longitude: float | None = None
     bio: str
     languages: list[str]
     certifications: list[str]
@@ -401,6 +426,11 @@ class TechnicianSelfOut(TechnicianDetailOut):
     verification_status: VerificationStatus
     verification_note: str | None
     payout_method: str | None
+    email_verified: bool
+    has_photo: bool
+    has_location: bool
+    onboarding_complete: bool
+    location_accuracy_m: float | None = None
 
 
 class EarningsPoint(Schema):
@@ -522,6 +552,13 @@ class VerificationOut(Schema):
     note: str | None
     checks: list[dict]
     status: VerificationStatus
+    phone: str | None = None
+    email_verified: bool = False
+    has_photo: bool = False
+    latitude: float | None = None
+    longitude: float | None = None
+    location_accuracy_m: float | None = None
+    onboarding_complete: bool = False
 
 
 class VerificationDecisionIn(Schema):
