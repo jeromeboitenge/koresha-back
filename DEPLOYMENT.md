@@ -77,6 +77,39 @@ Then **Deployments → ⋯ → Redeploy** so the new values are built in.
 2. Sign in with a demo account, reload the page: you stay signed in.
 3. Open the dashboard and sign out.
 
+## 6. Technician verification: email codes and photos
+
+New technicians must confirm their email with a 6-digit code, upload a profile photo and pin
+their workshop on the map before an administrator can approve them. Two free services power this:
+
+**Email codes: Brevo** (300 emails/day free; no domain needed)
+
+1. Sign up at <https://www.brevo.com>. Under **Senders, domains & dedicated IPs → Senders**, add
+   and verify the address the codes come from (for example your Gmail).
+2. Under **SMTP & API → API keys**, create an API key (it starts with `xkeysib-`).
+
+**Photos: Cloudinary** (free plan)
+
+1. Sign up at <https://cloudinary.com>. On the dashboard, copy the **API environment variable**;
+   it looks like `cloudinary://123456789:abcdef...@your-cloud-name`.
+
+**Add them to Render:** open the `koresha-api` service → **Environment** → add:
+
+| Name | Value |
+| --- | --- |
+| `BREVO_API_KEY` | the Brevo API key |
+| `EMAIL_FROM_ADDRESS` | the sender address you verified in Brevo |
+| `CLOUDINARY_URL` | the Cloudinary environment variable |
+
+Save; Render redeploys. (These are listed in `render.yaml`, but Render only prompts for them when
+a Blueprint is first created, so an existing service needs them added here.)
+
+Without these settings, technician sign-up stops at the email step in production, by design:
+codes and photos are never silently dropped.
+
+Workshop locations need no setup: the browser asks the technician for permission and the profile
+shows the point on an embedded Google Map, which needs no Google API key.
+
 ## Good to know
 
 - **First visit can be slow.** Render's free service sleeps after 15 minutes without traffic; the

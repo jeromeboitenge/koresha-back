@@ -127,6 +127,7 @@ def user_out(user: User) -> s.UserOut:
         role=user.role,
         status=user.status,
         avatar_url=user.avatar_url,
+        email_verified=user.email_verified,
         technician_slug=tech.slug if tech else None,
         verification_status=tech.verification_status if tech else None,
         preferences=user.preferences or {},
@@ -200,6 +201,8 @@ def technician_detail(db: Session, tech: TechnicianProfile, review_limit: int = 
     ).all()
     return dict(
         **_card_fields(tech),
+        latitude=tech.latitude,
+        longitude=tech.longitude,
         bio=tech.bio,
         languages=list(tech.languages or []),
         certifications=list(tech.certifications or []),

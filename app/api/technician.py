@@ -12,6 +12,7 @@ from app.core.enums import NotificationKind, PayoutStatus, RequestStatus
 from app.core.security import aware, utcnow
 from app.models import Payout, RepairRequest, TechnicianProfile, TechnicianService
 from app.services.core import cents, dollars, notify, technician_detail, with_unique_number
+from app.services.media import MediaUploadError, parse_photo, store_profile_photo
 
 router = APIRouter(prefix="/technician/me", tags=["technician workspace"])
 
@@ -25,11 +26,42 @@ def _self_out(db: DB, tech: TechnicianProfile) -> s.TechnicianSelfOut:
         verification_status=tech.verification_status,
         verification_note=tech.verification_note,
         payout_method=tech.payout_method,
+        email_verified=tech.user.email_verified,
+        has_photo=bool(tech.user.avatar_url),
+        has_location=tech.has_location,
+        onboarding_complete=tech.onboarding_complete,
+        location_accuracy_m=tech.location_accuracy_m,
     )
 
 
 @router.get("", response_model=s.TechnicianSelfOut)
 def get_me(tech: CurrentTechnician, db: DB):
+    return _self_out(db, tech)
+
+
+@router.put("/photo", response_model=s.TechnicianSelfOut)
+def upload_photo(data: s.PhotoIn, tech: CurrentTechnician, db: DB):
+    photo = parse_photo(data.image)
+    try:
+        tech.user.avatar_url = store_profile_photo(str(tech.user_id), photo)
+    except MediaUploadError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "We couldn't save the photo right now. Try again shortly.") from exc
+    db.commit()
+    db.refresh(tech)
+    return _self_out(db, tech)
+
+
+@router.put("/location", response_model=s.TechnicianSelfOut)
+def save_location(data: s.LocationIn, tech: CurrentTechnician, db: DB):
+    """Workplace coordinates from the browser's geolocation (shared with the technician's consent)."""
+    if data.latitude == 0 and data.longitude == 0:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "That location looks invalid. Try again outdoors or near a window.")
+    tech.latitude = round(data.latitude, 6)
+    tech.longitude = round(data.longitude, 6)
+    tech.location_accuracy_m = round(data.accuracy, 1) if data.accuracy is not None else None
+    tech.location_recorded_at = utcnow()
+    db.commit()
+    db.refresh(tech)
     return _self_out(db, tech)
 
 

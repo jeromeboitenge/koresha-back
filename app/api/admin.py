@@ -211,6 +211,13 @@ def _verification_out(t: TechnicianProfile) -> s.VerificationOut:
         note=t.verification_note,
         checks=list(t.verification_checks or []),
         status=t.verification_status,
+        phone=t.user.phone,
+        email_verified=t.user.email_verified,
+        has_photo=bool(t.user.avatar_url),
+        latitude=t.latitude,
+        longitude=t.longitude,
+        location_accuracy_m=t.location_accuracy_m,
+        onboarding_complete=t.onboarding_complete,
     )
 
 
@@ -228,6 +235,11 @@ def decide_verification(profile_id: str, data: s.VerificationDecisionIn, admin: 
     if tech is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
     new = VerificationStatus(data.status)
+    if new == VerificationStatus.VERIFIED and not tech.onboarding_complete:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This technician hasn't finished onboarding (email code, profile photo and workplace location).",
+        )
     tech.verification_status = new
     if data.note:
         tech.verification_note = data.note

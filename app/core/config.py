@@ -25,6 +25,23 @@ class Settings(BaseSettings):
     jwt_issuer: str = "koresha-api"
     jwt_audience: str = "koresha-client"
 
+    # Outgoing email through Brevo's HTTP API (works on hosts that block SMTP, e.g. Render free).
+    brevo_api_key: str = ""
+    email_from_address: str = ""
+    email_from_name: str = "Koresha"
+    # Email verification codes.
+    email_code_minutes: int = 10
+    email_code_max_attempts: int = 5
+    email_code_resend_seconds: int = 60
+
+    # Profile photos: cloudinary://<api_key>:<api_secret>@<cloud_name> (from the Cloudinary dashboard).
+    cloudinary_url: str = ""
+    photo_max_bytes: int = 2_000_000
+
+    @property
+    def email_enabled(self) -> bool:
+        return bool(self.brevo_api_key and self.email_from_address)
+
     @field_validator("database_url")
     @classmethod
     def use_psycopg_driver(cls, value: str) -> str:

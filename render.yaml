@@ -1,5 +1,5 @@
 # Render Blueprint for the Koresha API. In Render: New + → Blueprint → pick this repository.
-# Render asks only for DATABASE_URL (marked `sync: false`); see DEPLOYMENT.md.
+# Render asks for the secrets marked `sync: false`; see DEPLOYMENT.md.
 services:
   - type: web
     name: koresha-api
@@ -34,3 +34,13 @@ services:
       # rate limits apply per visitor rather than per proxy.
       - key: FORWARDED_ALLOW_IPS
         value: "*"
+      # Verification emails (Brevo → SMTP & API → API keys) and the verified sender address.
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM_ADDRESS
+        sync: false
+      - key: EMAIL_FROM_NAME
+        value: Koresha
+      # Profile photos: "API environment variable" from the Cloudinary dashboard.
+      - key: CLOUDINARY_URL
+        sync: false
