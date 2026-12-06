@@ -97,14 +97,61 @@ def test_logout_revokes_access_token(client):
 
 def test_password_reset_flow(client):
     client.post(f"{API}/auth/register", json={"fullName": "Reset Me", "email": "reset@example.com", "password": "original-pass"})
+    old_session = login(client, "reset@example.com", "original-pass")
+
     r = client.post(f"{API}/auth/password/forgot", json={"email": "reset@example.com"})
-    token = r.json()["devToken"]
-    assert client.post(f"{API}/auth/password/reset", json={"token": token, "newPassword": "brand-new-pass"}).status_code == 200
-    assert client.post(f"{API}/auth/password/reset", json={"token": token, "newPassword": "another-pass"}).status_code == 400
-    login(client, "reset@example.com", "brand-new-pass")
-    # Unknown emails get the same response (no account enumeration).
-    r = client.post(f"{API}/auth/password/forgot", json={"email": "ghost@example.com"})
-    assert r.status_code == 200 and r.json()["devToken"] is None
+    assert r.status_code == 200
+    code = r.json()["devCode"]
+    assert code and len(code) == 6
+
+    wrong = "000000" if code != "000000" else "111111"
+    r = client.post(f"{API}/auth/password/reset", json={"email": "reset@example.com", "code": wrong, "newPassword": "brand-new-pass"})
+    assert r.status_code == 400 and "attempts left" in r.json()["error"]["message"]
+
+    r = client.post(f"{API}/auth/password/reset", json={"email": "reset@example.com", "code": code, "newPassword": "brand-new-pass"})
+    assert r.status_code == 200
+    # The code is single-use.
+    r = client.post(f"{API}/auth/password/reset", json={"email": "reset@example.com", "code": code, "newPassword": "another-pass"})
+    assert r.status_code == 400
+
+    # Every earlier session is signed out; the new password works, the old one doesn't.
+    assert client.get(f"{API}/auth/me", headers=old_session).status_code == 401
+    assert client.post(f"{API}/auth/login", json={"email": "reset@example.com", "password": "original-pass"}).status_code == 401
+    me = client.get(f"{API}/auth/me", headers=login(client, "reset@example.com", "brand-new-pass")).json()
+    assert me["emailVerified"] is True  # reading the emailed code proves the address
+
+
+def test_password_reset_reveals_no_accounts(client):
+    known = client.post(f"{API}/auth/password/forgot", json={"email": "jordan.ellis@demo.koresha"}).json()
+    ghost = client.post(f"{API}/auth/password/forgot", json={"email": "ghost@example.com"}).json()
+    assert known["message"] == ghost["message"] and ghost["devCode"] is None
+    # A second request inside the cooldown answers the same way instead of "please wait".
+    again = client.post(f"{API}/auth/password/forgot", json={"email": "jordan.ellis@demo.koresha"})
+    assert again.status_code == 200 and again.json()["message"] == known["message"] and again.json()["devCode"] is None
+    # Unknown email on reset fails exactly like a wrong code.
+    r = client.post(f"{API}/auth/password/reset", json={"email": "ghost@example.com", "code": "123456", "newPassword": "whatever-123"})
+    assert r.status_code == 400 and r.json()["error"]["message"] == "That code is incorrect or has expired. Request a new one."
+
+
+def test_email_verification_code_cannot_reset_password(client):
+    r = client.post(
+        f"{API}/auth/register",
+        json={
+            "fullName": "Purpose Check",
+            "email": "purpose@example.com",
+            "password": "original-pass",
+            "role": "technician",
+            "phone": "+250780000000",
+            "city": "Kigali",
+            "specialties": ["audio"],
+            "experienceYears": 2,
+        },
+    )
+    verify_code = r.json()["devCode"]
+    r = client.post(
+        f"{API}/auth/password/reset", json={"email": "purpose@example.com", "code": verify_code, "newPassword": "hijacked-pass"}
+    )
+    assert r.status_code == 400
 
 
 def test_change_password_and_profile_update(client):
