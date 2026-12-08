@@ -32,6 +32,7 @@ from app.services.core import (
     review_out,
     with_unique_number,
 )
+from app.services.reminders import format_when, is_urgent, request_details
 
 router = APIRouter(prefix="/requests", tags=["repair requests"])
 
@@ -133,13 +134,21 @@ def create_request(data: s.RequestCreateIn, user: CustomerUser, db: DB):
         )
     )
     conv.last_message_at = utcnow()
+    urgent = is_urgent(req.preferred_at)
     notify(
         db,
         tech.user_id,
         NotificationKind.REQUEST,
-        f"New request from {user.name}",
-        f"{req.device} · {req.service_name}",
+        f"Urgent request from {user.name}" if urgent else f"New request from {user.name}",
+        (
+            f"{user.first_name} needs a {req.service_name} for their {req.device} by {format_when(req.preferred_at)}. "
+            "Accept or decline it soon."
+            if urgent and req.preferred_at
+            else f"{req.device} · {req.service_name}"
+        ),
         "/technician/dashboard?section=jobs",
+        email=urgent,
+        details=request_details(req) if urgent else (),
     )
     log_activity(
         db,
