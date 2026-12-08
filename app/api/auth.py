@@ -160,7 +160,6 @@ def register(request: Request, response: Response, data: s.RegisterIn, db: DB):
             "New technician application",
             f"{user.name} ({data.city}) signed up and is completing onboarding.",
             "/admin/dashboard?section=verifications",
-            email=False,  # admins are emailed once onboarding is complete
         )
     else:
         log_activity(db, "user.registered", "New customer", f"{user.name} created a customer account.", ActivityTone.BRAND, user.id)
