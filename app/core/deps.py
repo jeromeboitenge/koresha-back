@@ -63,6 +63,24 @@ def require_roles(*roles: UserRole) -> Callable[[User], User]:
 
 
 CustomerUser = Annotated[User, Depends(require_roles(UserRole.CUSTOMER))]
+
+
+def require_verified_email(user: CurrentUser) -> User:
+    """Taking actions (requests, messages, bookings, reviews) needs a confirmed email address."""
+    if not user.email_verified:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Confirm your email address first: enter the 6-digit code we emailed you.",
+        )
+    return user
+
+
+def require_verified_customer(user: CustomerUser) -> User:
+    return require_verified_email(user)
+
+
+VerifiedUser = Annotated[User, Depends(require_verified_email)]
+VerifiedCustomer = Annotated[User, Depends(require_verified_customer)]
 TechnicianUser = Annotated[User, Depends(require_roles(UserRole.TECHNICIAN))]
 AdminUser = Annotated[User, Depends(require_roles(UserRole.ADMIN))]
 
