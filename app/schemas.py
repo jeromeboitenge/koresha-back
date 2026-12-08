@@ -98,6 +98,8 @@ class AuthOut(Schema):
     access_token: str
     token_type: str = "Bearer"
     expires_in: int
+    # Mobile app only (X-Koresha-Client: mobile): browsers get it as an httpOnly cookie instead.
+    refresh_token: str | None = None
     # Development only (ALLOW_DEV_TOKENS): the email code, since no mail may be configured locally.
     dev_code: str | None = None
 
