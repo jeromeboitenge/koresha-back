@@ -110,7 +110,7 @@ def test_location_validation(client):
 
 def test_public_profile_includes_workshop_location(client):
     tech = client.get(f"{API}/technicians/marcus-vance").json()
-    assert tech["latitude"] == pytest.approx(30.2672) and tech["longitude"] == pytest.approx(-97.7431)
+    assert tech["latitude"] == pytest.approx(-1.9536) and tech["longitude"] == pytest.approx(30.0925)  # Kimihurura, Kigali
 
 
 class FakeResponse:
