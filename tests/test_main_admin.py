@@ -90,3 +90,12 @@ def test_empty_setting_turns_it_off(monkeypatch):
 
 def test_existing_admins_are_unaffected(client, owner_email):
     assert client.get(f"{API}/auth/me", headers=login(client, ADMIN)).json()["role"] == "admin"
+
+
+def test_owner_becomes_admin_when_verifying_the_signup_code(client, owner_email):
+    body = client.post(f"{API}/auth/register", json={"fullName": "Main Owner", "email": owner_email, "password": "Owner#Pass2026"}).json()
+    assert body["user"]["role"] == "customer" and body["user"]["emailVerified"] is False
+    headers = {"Authorization": f"Bearer {body['accessToken']}"}
+    r = client.post(f"{API}/auth/email/verify", headers=headers, json={"code": body["devCode"]})
+    assert r.status_code == 200 and r.json()["role"] == "admin" and r.json()["emailVerified"] is True
+    assert client.get(f"{API}/admin/stats", headers=login(client, owner_email, "Owner#Pass2026")).status_code == 200
