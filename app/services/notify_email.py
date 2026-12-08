@@ -1,14 +1,17 @@
-"""Email copies of in-app notifications.
+"""Email copies of urgent in-app notifications.
+
+Email is a limited resource (Brevo's free plan sends 300 a day), so almost everything stays in
+the app's notification bell. Only time-sensitive items are emailed: an appointment happening within
+24 hours, or a repair request the customer needs within 24 hours. Account emails (sign-up and
+password reset codes) are sent separately by the verification service.
 
 `queue_email` records a pending email on the database session. Emails are only sent after that
 session commits (so an action that fails never emails anyone) and are delivered on a background
-thread (so a slow provider never slows down the request). Each recipient's notification
-preferences decide which emails they get; account-critical messages are always sent.
+thread (so a slow provider never slows down the request).
 """
 
 from __future__ import annotations
 
-import html
 import logging
 import uuid
 from collections.abc import Callable
@@ -21,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.enums import AccountStatus, NotificationKind
 from app.services.email import EmailDeliveryError, send_email
+from app.services.email_templates import EmailContent, render
 
 log = logging.getLogger("koresha.notify")
 
@@ -46,6 +50,7 @@ class PendingEmail:
     title: str
     detail: str
     link: str | None
+    details: tuple[tuple[str, str], ...] = ()  # label/value rows shown in the email card
 
 
 def queue_email(db: Session, email: PendingEmail) -> None:
@@ -101,26 +106,22 @@ def deliver(pending: list[PendingEmail]) -> None:
             user = db.get(User, item.user_id)
             if user is None or user.status != AccountStatus.ACTIVE or not wants_email(user.preferences, item.kind):
                 continue
-            url = f"{site_url()}{item.link or '/'}"
-            title, detail = html.escape(item.title), html.escape(item.detail)
-            try:
-                send_email(
-                    to=user.email,
-                    to_name=user.name,
+            email = render(
+                EmailContent(
                     subject=item.title,
-                    text=(
-                        f"Hello {user.first_name},\n\n{item.detail}\n\nOpen Koresha: {url}\n\n"
-                        "You can choose which emails you get under Settings → Notifications."
-                    ),
-                    html=(
-                        f"<p>Hello {html.escape(user.first_name)},</p>"
-                        f"<p><strong>{title}</strong><br>{detail}</p>"
-                        f'<p><a href="{html.escape(url)}" style="display:inline-block;padding:10px 18px;'
-                        'background:#4c1d95;color:#fff;border-radius:8px;text-decoration:none">Open Koresha</a></p>'
-                        '<p style="color:#6b7280;font-size:12px">You can choose which emails you get under '
-                        "Settings → Notifications.</p>"
-                    ),
-                )
+                    preheader=item.detail,
+                    heading=item.title,
+                    greeting_name=user.first_name,
+                    paragraphs=[item.detail],
+                    details=list(item.details),
+                    button=("Open Koresha", f"{site_url()}{item.link or '/'}"),
+                    reason="You're receiving this because it's time-sensitive. "
+                    "Turn these emails off any time in Koresha under Settings → Notifications.",
+                ),
+                site_url(),
+            )
+            try:
+                send_email(to=user.email, to_name=user.name, subject=email.subject, text=email.text, html=email.html)
             except EmailDeliveryError:
                 log.warning("Notification email to user %s failed", item.user_id)
             except Exception:  # never let one email stop the rest
