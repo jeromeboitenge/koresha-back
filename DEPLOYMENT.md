@@ -124,6 +124,34 @@ deploy and every sign-in, as long as it has proved the email is its own:
 Signing up with the owner's email alone never grants admin rights, so nobody can claim it first.
 A technician account with that email is never converted; use a separate email for technician work.
 
+## 8. Emails and appointment reminders
+
+Brevo's free plan sends 300 emails a day, so Koresha only emails what can't wait:
+
+| Email | When |
+| --- | --- |
+| Verification code | A technician creates an account |
+| Password reset code | Someone resets their password |
+| Urgent repair request | A customer needs a repair within 24 hours (to the technician) |
+| Appointment reminder | The day before an appointment (to both people), and when one within 24 hours is booked or cancelled |
+
+Everything else (chat messages, status changes, reviews, verification results, admin alerts) appears
+in the app under the notification bell. Users can switch the urgent emails off under
+**Settings → Notifications**; account codes always go out. Demo accounts (`@demo.koresha`) are never
+emailed.
+
+**Reminders need a regular trigger.** While the API is awake it checks every 10 minutes, but Render's
+free plan sleeps after 15 idle minutes. A free scheduler keeps reminders on time (and the API awake):
+
+1. In Render → `koresha-api` → **Environment**, add `CRON_SECRET` with a long random value, e.g. the
+   output of `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`. Save.
+2. Sign up at <https://cron-job.org> (free) → **Create cronjob**:
+   - URL: `https://koresha-api.onrender.com/api/v1/internal/reminders`
+   - Schedule: every 15 minutes
+   - Advanced → Request method: **POST**; Headers: `X-Cron-Secret` = the same value as in Render.
+3. Save, then use **Test run**: the response should be `{"sent": 0}` (or the number of reminders sent).
+   A 404 means the secret doesn't match.
+
 ## Good to know
 
 - **First visit can be slow.** Render's free service sleeps after 15 minutes without traffic; the
