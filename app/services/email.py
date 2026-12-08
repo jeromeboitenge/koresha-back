@@ -25,7 +25,7 @@ class EmailDeliveryError(RuntimeError):
 
 # Demo accounts (app.seed) use this made-up domain. Mail to them would bounce, which wastes the
 # daily allowance and hurts the sender's reputation, so it is never sent.
-UNDELIVERABLE_DOMAINS = ("demo.koresha",)
+UNDELIVERABLE_DOMAINS = ("demo.koresha", "deleted.koresha")
 
 
 def is_deliverable(address: str) -> bool:

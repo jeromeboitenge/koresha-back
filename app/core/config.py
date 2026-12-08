@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     public_api_docs: bool = True
     allow_dev_tokens: bool = False
     rate_limit_enabled: bool = True
+    # Optional: only needed if "enhanced push security" is turned on in the Expo project.
+    expo_access_token: str | None = None
     platform_fee_percent: int = 10
     jwt_issuer: str = "koresha-api"
     jwt_audience: str = "koresha-client"
