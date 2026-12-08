@@ -34,6 +34,7 @@ from app.models import (
     TechnicianService,
     User,
 )
+from app.services import currency
 from app.services.notify_email import PendingEmail, queue_email
 
 log = logging.getLogger("koresha.core")
@@ -51,9 +52,7 @@ def dollars(value: int) -> float:
 
 
 def money_label(value_cents: int, note: str | None = None) -> str:
-    amount = value_cents / 100
-    text = f"${amount:,.0f}" if amount == int(amount) else f"${amount:,.2f}"
-    return f"{text}{note or ''}"
+    return currency.money_label(value_cents, note)
 
 
 def is_online(user: User) -> bool:
