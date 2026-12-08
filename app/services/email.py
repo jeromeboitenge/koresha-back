@@ -23,7 +23,19 @@ class EmailDeliveryError(RuntimeError):
     """The message could not be handed to the email provider."""
 
 
+# Demo accounts (app.seed) use this made-up domain. Mail to them would bounce, which wastes the
+# daily allowance and hurts the sender's reputation, so it is never sent.
+UNDELIVERABLE_DOMAINS = ("demo.koresha",)
+
+
+def is_deliverable(address: str) -> bool:
+    return address.rsplit("@", 1)[-1].lower() not in UNDELIVERABLE_DOMAINS
+
+
 def send_email(to: str, to_name: str, subject: str, text: str, html: str) -> None:
+    if not is_deliverable(to):
+        log.info("Skipping email to demo address %s: %s", to, subject)
+        return
     settings = get_settings()
     if not settings.email_enabled:
         if settings.is_production:
