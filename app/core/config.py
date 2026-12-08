@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     jwt_issuer: str = "koresha-api"
     jwt_audience: str = "koresha-client"
 
+    # The platform owner: always an administrator once the account has proved it owns this email
+    # (MAIN_ADMIN_EMAIL; set it to an empty value to turn this off).
+    main_admin_email: str = "jeromeboitenge@gmail.com"
+
     # Outgoing email through Brevo's HTTP API (works on hosts that block SMTP, e.g. Render free).
     brevo_api_key: str = ""
     email_from_address: str = ""
