@@ -54,11 +54,54 @@ from app.models import (
     User,
 )
 from app.services.core import recalculate_rating
+from app.services.currency import convert_usd_amounts_to_rwf, usd_text_to_rwf
 
 DEMO_PASSWORD = "Koresha#2026"
 DATA = json.loads((Path(__file__).parent / "seed_data" / "marketplace.json").read_text())
 rng = random.Random(2026)
 NOW = utcnow().replace(second=0, microsecond=0)
+
+
+# The design fixtures were written with US places; the demo shows Rwandan ones.
+RWANDA_CITIES = {
+    "Austin, TX": "Gasabo, Kigali",
+    "Seattle, WA": "Musanze",
+    "Chicago, IL": "Kicukiro, Kigali",
+    "Atlanta, GA": "Huye",
+    "Denver, CO": "Rubavu",
+    "Phoenix, AZ": "Rwamagana",
+}
+RWANDA_PLACES = (  # neighbourhood names in request locations, most specific first
+    ("South Congress, Austin", "Kimihurura, Gasabo"),
+    ("Downtown Austin", "Nyarugenge, Kigali"),
+    ("East Austin", "Remera, Gasabo"),
+    ("Round Rock", "Kanombe, Kicukiro"),
+    *RWANDA_CITIES.items(),
+    ("Austin", "Kigali"),
+    ("Seattle", "Musanze"),
+    ("Chicago", "Kicukiro"),
+    ("Atlanta", "Huye"),
+    ("Denver", "Rubavu"),
+)
+
+
+def localize_place(text: str) -> str:
+    for us, rw in RWANDA_PLACES:
+        text = text.replace(us, rw)
+    return text
+
+
+def localize_to_rwanda(db: Session) -> None:
+    """Rwandan cities, request locations and +250 phone numbers for the demo accounts."""
+    for n, user in enumerate(db.scalars(select(User)).all()):
+        if user.city:
+            user.city = RWANDA_CITIES.get(user.city, localize_place(user.city))
+        if user.phone and user.phone.startswith("("):
+            user.phone = f"+250 78{n % 10} {100 + n % 900:03d} {(n * 37) % 1000:03d}"
+    for req in db.scalars(select(RepairRequest)).all():
+        req.location = localize_place(req.location)
+    for appt in db.scalars(select(Appointment)).all():
+        appt.location = localize_place(appt.location)
 
 
 def initials_avatar(initials: str) -> str:
@@ -248,7 +291,7 @@ class Seeder:
                     starting_price_cents=int(c["startingPrice"] * 100),
                     turnaround=c["turnaround"],
                     common_fixes=c["commonFixes"],
-                    repairs=c["repairs"],
+                    repairs=[{**r, "price": usd_text_to_rwf(r["price"])} for r in c["repairs"]],
                     popular_devices=c["popularDevices"],
                     sort_order=order,
                 )
@@ -258,12 +301,12 @@ class Seeder:
         phones = {"marcus-vance": "(512) 555-0122"}
         # Workshop coordinates near each demo technician's city centre, for the profile map.
         workshops = {
-            "marcus-vance": (30.2672, -97.7431),
-            "elena-rostova": (47.6062, -122.3321),
-            "amara-mensah": (41.8781, -87.6298),
-            "david-okafor": (33.7490, -84.3880),
-            "kenji-sato": (39.7392, -104.9903),
-            "sofia-morales": (30.2849, -97.7341),
+            "marcus-vance": (-1.9536, 30.0925),  # Kimihurura, Gasabo
+            "elena-rostova": (-1.4996, 29.6344),  # Musanze
+            "amara-mensah": (-1.9706, 30.1044),  # Kicukiro
+            "david-okafor": (-2.5967, 29.7394),  # Huye
+            "kenji-sato": (-1.6792, 29.2564),  # Rubavu
+            "sofia-morales": (-1.9578, 30.1127),  # Remera, Gasabo
         }
         for t in DATA["TECHNICIANS"]:
             user = self.user(
@@ -336,7 +379,7 @@ class Seeder:
 
         # Applicants who are not yet visible in the marketplace data set. Noah has finished onboarding
         # (photo + workshop location) and can be approved; Hiro is still onboarding.
-        onboarded = {"Noah Alvarez": (33.4255, -111.9400)}
+        onboarded = {"Noah Alvarez": (-1.9487, 30.4347)}  # Rwamagana
         for name, city, specialty, years, docs, note, checks, submitted in (
             (
                 "Noah Alvarez",
@@ -944,7 +987,7 @@ class Seeder:
             "elena-rostova",
             2039,
             [
-                ("tech", "Quote sent for the thermal service — $85 including pads and paste.", ago(days=8, hours=2)),
+                ("tech", "Quote sent for the thermal service — RWF 119,000 including pads and paste.", ago(days=8, hours=2)),
                 ("customer", "Accepted. Can you pick it up Sunday?", ago(days=8, hours=1, minutes=40)),
                 ("tech", "Sunday 2:30 PM works. See you then!", ago(days=8, hours=1, minutes=30)),
             ],
@@ -1033,7 +1076,7 @@ class Seeder:
                 reporter_id=self.users["Tessa Reid"].id,
                 target='Listing: "Same-day GPU repair"',
                 reason="Misleading pricing",
-                details="Advertised $49 but the technician quoted $160 before even opening the laptop.",
+                details="Advertised RWF 69,000 but the technician quoted RWF 224,000 before even opening the laptop.",
                 status=ReportStatus.OPEN,
             )
         )
@@ -1112,7 +1155,7 @@ class Seeder:
                 tech,
                 N.REQUEST,
                 "New request from Maya Lin",
-                "Dell XPS 15 · Display Assembly Replacement · $120",
+                "Dell XPS 15 · Display Assembly Replacement · RWF 168,000",
                 ago(minutes=18),
                 True,
                 "/technician/dashboard?section=jobs",
@@ -1121,7 +1164,7 @@ class Seeder:
                 tech,
                 N.PAYOUT,
                 "Payout initiated",
-                "$1,245.00 is on its way to Chase •••• 4021.",
+                "RWF 1,743,000 is on its way to MTN MoMo •••• 4021.",
                 ago(hours=3),
                 True,
                 "/technician/dashboard?section=earnings",
@@ -1174,6 +1217,11 @@ class Seeder:
         self.db.flush()
         for profile in self.techs.values():
             recalculate_rating(self.db, profile)
+        localize_to_rwanda(self.db)
+        # The fixtures are priced in US dollars; store them in Rwandan francs like migration 0005.
+        self.db.flush()
+        convert_usd_amounts_to_rwf(self.db)
+        self.db.expire_all()
 
 
 def run(reset: bool) -> None:
