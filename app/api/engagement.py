@@ -8,7 +8,7 @@ from sqlalchemy import func, or_, select, update
 from app import schemas as s
 from app.api.public import LISTED_STATUSES
 from app.api.requests import ensure_conversation, load_request
-from app.core.deps import DB, CurrentUser, CustomerUser, parse_uuid
+from app.core.deps import DB, CurrentUser, CustomerUser, VerifiedUser, parse_uuid
 from app.core.enums import (
     ActivityTone,
     AppointmentStatus,
@@ -97,7 +97,7 @@ def list_appointments(user: CurrentUser, db: DB):
 
 
 @router.post("/requests/{request_id}/appointments", response_model=s.AppointmentOut, status_code=status.HTTP_201_CREATED)
-def create_appointment(request_id: str, data: s.AppointmentCreateIn, user: CurrentUser, db: DB):
+def create_appointment(request_id: str, data: s.AppointmentCreateIn, user: VerifiedUser, db: DB):
     req = load_request(db, request_id, user)
     if user.role == UserRole.ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the customer or technician can book appointments")
@@ -237,7 +237,7 @@ def list_conversations(user: CurrentUser, db: DB):
 
 
 @router.post("/conversations", response_model=s.ConversationOut)
-def start_conversation(data: s.ConversationStartIn, user: CurrentUser, db: DB):
+def start_conversation(data: s.ConversationStartIn, user: VerifiedUser, db: DB):
     if data.request_id:
         req = load_request(db, data.request_id, user)
         if user.role == UserRole.ADMIN:
@@ -279,7 +279,7 @@ def list_messages(conversation_id: str, user: CurrentUser, db: DB, limit: int = 
 
 
 @router.post("/conversations/{conversation_id}/messages", response_model=s.MessageOut, status_code=status.HTTP_201_CREATED)
-def send_message(conversation_id: str, data: s.MessageCreateIn, user: CurrentUser, db: DB):
+def send_message(conversation_id: str, data: s.MessageCreateIn, user: VerifiedUser, db: DB):
     conv = _conversation_for(db, conversation_id, user)
     body = data.body.strip()
     if not body:
