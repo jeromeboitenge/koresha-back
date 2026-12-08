@@ -37,6 +37,9 @@ log = logging.getLogger("koresha.auth")
 
 REFRESH_COOKIE = "koresha_refresh"
 CLIENT_HEADER = "x-koresha-client"
+# The phone app can't use the browser's httpOnly cookie: it receives the refresh token in the response
+# body, keeps it in the device's secure storage, and sends it back in this header.
+REFRESH_HEADER = "x-refresh-token"
 SHORT_SESSION = timedelta(hours=12)
 # Two tabs refreshing at once both present the same cookie; tolerate that briefly before treating it as theft.
 REUSE_GRACE = timedelta(seconds=30)
@@ -49,8 +52,27 @@ def _cookie_path() -> str:
 def _require_client_header(request: Request) -> None:
     # Cookie-authenticated endpoints require a custom header, which forces a CORS preflight
     # and blocks cross-site form posts (CSRF) even if SameSite is relaxed.
-    if request.headers.get(CLIENT_HEADER) != "web":
+    if request.headers.get(CLIENT_HEADER) not in ("web", "mobile"):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Missing client header")
+
+
+def _is_mobile(request: Request) -> bool:
+    return request.headers.get(CLIENT_HEADER) == "mobile"
+
+
+def _read_refresh(request: Request) -> str | None:
+    """The mobile app sends its refresh token in a header; browsers send the cookie."""
+    if _is_mobile(request):
+        return request.headers.get(REFRESH_HEADER) or None
+    return request.cookies.get(REFRESH_COOKIE)
+
+
+def _hand_over_refresh(request: Request, response: Response, token: str, persistent: bool) -> str | None:
+    """Give the new refresh token to the client: in the body for the app, as a cookie for browsers."""
+    if _is_mobile(request):
+        return token
+    _set_refresh_cookie(response, token, persistent)
+    return None
 
 
 def _set_refresh_cookie(response: Response, token: str, persistent: bool) -> None:
@@ -88,11 +110,11 @@ def _issue(db: DB, request: Request, response: Response, user: User, persistent:
     db.add(RefreshToken(session_id=session.id, token_hash=hash_token(refresh), expires_at=session.expires_at))
     user.last_seen_at = utcnow()
     db.commit()
-    _set_refresh_cookie(response, refresh, persistent)
     return s.AuthOut(
         user=user_out(user),
         access_token=create_access_token(user.id, user.role.value, session.id),
         expires_in=settings.access_token_minutes * 60,
+        refresh_token=_hand_over_refresh(request, response, refresh, persistent),
     )
 
 
@@ -231,7 +253,7 @@ def login(request: Request, response: Response, data: s.LoginIn, db: DB):
 @limiter.limit("60/minute")
 def refresh(request: Request, response: Response, db: DB):
     _require_client_header(request)
-    raw = request.cookies.get(REFRESH_COOKIE)
+    raw = _read_refresh(request)
     if not raw:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "No active session")
     token = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_token(raw)))
@@ -261,19 +283,19 @@ def refresh(request: Request, response: Response, db: DB):
     user.last_seen_at = now
     db.commit()
     persistent = aware(session.expires_at) - aware(session.created_at) > SHORT_SESSION
-    _set_refresh_cookie(response, new_raw, persistent)
     settings = get_settings()
     return s.AuthOut(
         user=user_out(user),
         access_token=create_access_token(user.id, user.role.value, session.id),
         expires_in=settings.access_token_minutes * 60,
+        refresh_token=_hand_over_refresh(request, response, new_raw, persistent),
     )
 
 
 @router.post("/logout", response_model=s.Ok)
 def logout(request: Request, response: Response, db: DB):
     _require_client_header(request)
-    raw = request.cookies.get(REFRESH_COOKIE)
+    raw = _read_refresh(request)
     if raw:
         token = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_token(raw)))
         if token:
