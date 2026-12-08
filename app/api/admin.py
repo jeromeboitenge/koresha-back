@@ -120,7 +120,7 @@ def list_users(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
-    stmt = select(User)
+    stmt = select(User).where(User.deleted_at.is_(None))  # deleted accounts are gone for admins too
     if q and q.strip():
         like = f"%{q.strip().lower()}%"
         stmt = stmt.where(
