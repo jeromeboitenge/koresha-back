@@ -152,6 +152,66 @@ free plan sleeps after 15 idle minutes. A free scheduler keeps reminders on time
 3. Save, then use **Test run**: the response should be `{"sent": 0}` (or the number of reminders sent).
    A 404 means the secret doesn't match.
 
+## 9. Production readiness
+
+### Remove the demo data before real customers arrive
+The demo seed created fake technicians, reviews and a demo administrator whose password is public.
+From this folder, with your Neon connection string:
+
+```sh
+DATABASE_URL='your-neon-connection-string' .venv/bin/python -m app.cleanup_demo          # dry run
+DATABASE_URL='your-neon-connection-string' .venv/bin/python -m app.cleanup_demo --apply  # delete
+```
+
+The dry run lists what would be deleted and changes nothing. `--apply` asks you to type `DELETE`,
+then removes every `@demo.koresha` account and everything belonging to it in one transaction. Real
+accounts and the repair categories are kept. Afterwards set `VITE_SHOW_DEMO_ACCOUNTS=false` in Vercel.
+
+### Automatic checks
+Every push and pull request runs `.github/workflows/ci.yml`: lint, the test suite, and all database
+migrations on a real PostgreSQL 17 (upgrade, full rollback, upgrade). See the **Actions** tab; a red
+cross on a pull request means don't merge yet.
+
+### Error monitoring (Sentry, free plan)
+1. Sign up at <https://sentry.io> and create two projects: **FastAPI** (for the API) and **React**
+   (for the site). Each shows a **DSN** (Settings → Client Keys).
+2. Render → `koresha-api` → Environment: add `SENTRY_DSN` with the FastAPI project's DSN.
+3. Vercel → Settings → Environment Variables: add `VITE_SENTRY_DSN` with the React project's DSN,
+   then redeploy.
+
+Sentry then emails you about new errors with the exact location in the code. No personal data
+(IP addresses, cookies, request bodies) is sent.
+
+### Backups
+`.github/workflows/backup.yml` makes an encrypted backup every night at 03:30 Kigali time and keeps
+each one for 30 days.
+
+1. GitHub → this repository → **Settings → Secrets and variables → Actions → New repository secret**:
+   - `BACKUP_DATABASE_URL`: your Neon connection string
+   - `BACKUP_PASSPHRASE`: a long passphrase. **Store it in a password manager**: without it a backup
+     can't be opened, and anyone with it can read customer data.
+2. **Actions → Database backup → Run workflow** to make the first backup now.
+
+To restore: download the artifact from the workflow run, then
+
+```sh
+gpg --decrypt koresha-YYYY-MM-DDTHHMMZ.dump.gpg > koresha.dump      # asks for the passphrase
+pg_restore --clean --if-exists --no-owner --dbname 'TARGET-CONNECTION-STRING' koresha.dump
+```
+
+Restore into a new Neon branch first and check it, rather than straight over the live database.
+
+### Uptime alerts
+The cron-job.org job from step 8 already calls the API every 15 minutes, which also keeps the free
+Render service awake. For an alert when the site is down, add a free monitor at
+<https://uptimerobot.com> for `https://koresha-api.onrender.com/health` and
+`https://koreshi.vercel.app`, with email alerts.
+
+### Hosting plan
+Render's free service sleeps when idle and is restarted at times. Before launch, upgrade
+`koresha-api` to the **Starter** plan (about $7/month) in Render → Settings → Instance Type: no cold
+starts, and the reminder loop runs continuously.
+
 ## Good to know
 
 - **First visit can be slow.** Render's free service sleeps after 15 minutes without traffic; the
