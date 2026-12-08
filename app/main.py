@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 import uuid
@@ -11,15 +12,31 @@ from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import account, admin, auth, engagement, public, requests, technician
+from app.api import account, admin, auth, engagement, internal, public, requests, technician
 from app.core.config import get_settings
 from app.core.db import SessionLocal, engine
 from app.core.ratelimit import limiter
 from app.services.core import ensure_main_admin
+from app.services.reminders import send_due_reminders
 
 settings = get_settings()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("koresha")
+
+
+def _send_reminders() -> None:
+    with SessionLocal() as db:
+        send_due_reminders(db)
+
+
+async def _reminder_loop() -> None:
+    """While the API is awake, send due appointment reminders every few minutes."""
+    while True:
+        try:
+            await asyncio.to_thread(_send_reminders)
+        except Exception:
+            log.exception("Appointment reminder check failed")
+        await asyncio.sleep(settings.reminder_check_minutes * 60)
 
 
 @asynccontextmanager
@@ -30,7 +47,9 @@ async def lifespan(_: FastAPI):
             ensure_main_admin(db)
     except Exception:
         log.exception("Could not check the main admin account at startup")
+    reminders = asyncio.create_task(_reminder_loop())
     yield
+    reminders.cancel()
 
 
 app = FastAPI(
@@ -105,7 +124,16 @@ async def http_error(_: Request, exc: HTTPException):
     return response
 
 
-for router in (auth.router, account.router, public.router, requests.router, engagement.router, technician.router, admin.router):
+for router in (
+    auth.router,
+    account.router,
+    public.router,
+    requests.router,
+    engagement.router,
+    technician.router,
+    admin.router,
+    internal.router,
+):
     app.include_router(router, prefix=settings.api_v1_prefix)
 
 
