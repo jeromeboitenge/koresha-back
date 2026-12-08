@@ -16,6 +16,7 @@ from app.api import account, admin, auth, engagement, internal, public, requests
 from app.core.config import get_settings
 from app.core.db import SessionLocal, engine
 from app.core.ratelimit import limiter
+from app.services.categories import ensure_categories
 from app.services.core import ensure_main_admin
 from app.services.reminders import send_due_reminders
 
@@ -59,6 +60,11 @@ async def lifespan(_: FastAPI):
             ensure_main_admin(db)
     except Exception:
         log.exception("Could not check the main admin account at startup")
+    try:
+        with SessionLocal() as db:
+            ensure_categories(db)
+    except Exception:
+        log.exception("Could not check the repair categories at startup")
     reminders = asyncio.create_task(_reminder_loop())
     yield
     reminders.cancel()
