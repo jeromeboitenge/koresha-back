@@ -1,0 +1,55 @@
+# Checks every push and pull request: lint, tests, and database migrations on real PostgreSQL.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: koresha
+          POSTGRES_PASSWORD: koresha
+          POSTGRES_DB: koresha
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U koresha -d koresha"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: pip install -e '.[dev]'
+      - name: Lint
+        run: ruff check app tests
+      - name: Tests
+        run: pytest -q
+      - name: Migrations on PostgreSQL (upgrade, full downgrade, upgrade again)
+        env:
+          DATABASE_URL: postgresql+psycopg://koresha:koresha@localhost:5432/koresha
+          SECRET_KEY: ci-only-secret-key-not-used-anywhere-else-0123456789
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+      - name: Demo seed and cleanup on PostgreSQL
+        env:
+          DATABASE_URL: postgresql+psycopg://koresha:koresha@localhost:5432/koresha
+          SECRET_KEY: ci-only-secret-key-not-used-anywhere-else-0123456789
+        run: |
+          python -m app.seed
+          python -m app.cleanup_demo --apply --yes
+          python -m app.cleanup_demo | grep -q "Nothing to do"
