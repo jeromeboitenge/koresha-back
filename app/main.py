@@ -20,6 +20,18 @@ from app.services.core import ensure_main_admin
 from app.services.reminders import send_due_reminders
 
 settings = get_settings()
+
+if settings.sentry_dsn:
+    import sentry_sdk
+
+    # No personal data: Sentry gets the error and stack trace, not IPs, cookies or request bodies.
+    sentry_sdk.init(
+        dsn=settings.sentry_dsn,
+        environment=settings.app_env,
+        send_default_pii=False,
+        traces_sample_rate=settings.sentry_traces_sample_rate,
+    )
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("koresha")
 
