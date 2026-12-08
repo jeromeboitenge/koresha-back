@@ -110,6 +110,20 @@ codes and photos are never silently dropped.
 Workshop locations need no setup: the browser asks the technician for permission and the profile
 shows the point on an embedded Google Map, which needs no Google API key.
 
+## 7. Main administrator
+
+`jeromeboitenge@gmail.com` is the platform owner (`MAIN_ADMIN_EMAIL` in `app/core/config.py`; set
+the variable in Render to change it). The API makes that account an active administrator on every
+deploy and every sign-in, as long as it has proved the email is its own:
+
+1. If the account doesn't exist yet, sign up at the site with that email (as a customer).
+2. Sign out, choose **Forgot password?**, and reset the password with the emailed code. That verifies
+   the email.
+3. Sign in: you land in the administrator dashboard.
+
+Signing up with the owner's email alone never grants admin rights, so nobody can claim it first.
+A technician account with that email is never converted; use a separate email for technician work.
+
 ## Good to know
 
 - **First visit can be slow.** Render's free service sleeps after 15 minutes without traffic; the

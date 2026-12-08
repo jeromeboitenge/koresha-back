@@ -28,7 +28,7 @@ from app.core.security import (
     verify_password,
 )
 from app.models import CodePurpose, RefreshToken, TechnicianProfile, User, UserSession
-from app.services.core import announce_if_onboarded, log_activity, notify_admins, user_out
+from app.services.core import announce_if_onboarded, apply_main_admin, log_activity, notify_admins, user_out
 from app.services.email import EmailDeliveryError
 from app.services.verification import CodeCooldown, consume_code, issue_code, verify_code
 
@@ -220,6 +220,7 @@ def login(request: Request, response: Response, data: s.LoginIn, db: DB):
     user = db.scalar(select(User).where(User.email == data.email))
     if not verify_password(data.password, user.password_hash if user else None) or user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
+    apply_main_admin(user)  # the owner is always an active admin
     if user.status != AccountStatus.ACTIVE:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This account is suspended. Contact support for help.")
     if needs_rehash(user.password_hash):
@@ -330,6 +331,7 @@ def reset_password(request: Request, data: s.ResetPasswordIn, db: DB):
     # Reading the emailed code proves the address belongs to them.
     if user.email_verified_at is None:
         user.email_verified_at = now
+    apply_main_admin(user)
     # Sign out every device: whoever knew the old password loses access.
     db.execute(update(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None)).values(revoked_at=now))
     db.commit()
