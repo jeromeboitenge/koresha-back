@@ -1,6 +1,7 @@
 import logging
 import time
 import uuid
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -12,14 +13,28 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api import account, admin, auth, engagement, public, requests, technician
 from app.core.config import get_settings
-from app.core.db import engine
+from app.core.db import SessionLocal, engine
 from app.core.ratelimit import limiter
+from app.services.core import ensure_main_admin
 
 settings = get_settings()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("koresha")
 
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    # Never block startup on this: a database hiccup shouldn't take the API down.
+    try:
+        with SessionLocal() as db:
+            ensure_main_admin(db)
+    except Exception:
+        log.exception("Could not check the main admin account at startup")
+    yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title=settings.app_name,
     version="1.0.0",
     docs_url="/docs" if settings.docs_enabled else None,
