@@ -11,7 +11,7 @@ from app.core.deps import DB, CurrentTechnician, parse_uuid
 from app.core.enums import NotificationKind, PayoutStatus, RequestStatus
 from app.core.security import aware, utcnow
 from app.models import Payout, RepairRequest, TechnicianProfile, TechnicianService
-from app.services.core import announce_if_onboarded, cents, dollars, notify, technician_detail, with_unique_number
+from app.services.core import announce_if_onboarded, cents, dollars, money_label, notify, technician_detail, with_unique_number
 from app.services.media import MediaUploadError, parse_photo, store_profile_photo
 
 router = APIRouter(prefix="/technician/me", tags=["technician workspace"])
@@ -248,7 +248,7 @@ def withdraw(data: s.WithdrawIn, tech: CurrentTechnician, db: DB):
         tech.user_id,
         NotificationKind.PAYOUT,
         "Payout initiated",
-        f"${data.amount:,.2f} is on its way to {tech.payout_method}.",
+        f"{money_label(cents(data.amount))} is on its way to {tech.payout_method}.",
         "/technician/dashboard?section=earnings",
     )
     db.commit()
