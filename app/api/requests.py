@@ -3,7 +3,7 @@ from sqlalchemy import select
 
 from app import schemas as s
 from app.api.public import LISTED_STATUSES
-from app.core.deps import DB, CurrentUser, CustomerUser, parse_uuid
+from app.core.deps import DB, CurrentUser, VerifiedCustomer, parse_uuid
 from app.core.enums import (
     AccountStatus,
     ActivityTone,
@@ -77,7 +77,7 @@ def ensure_conversation(db: DB, req: RepairRequest) -> Conversation:
 
 
 @router.post("", response_model=s.RequestOut, status_code=status.HTTP_201_CREATED)
-def create_request(data: s.RequestCreateIn, user: CustomerUser, db: DB):
+def create_request(data: s.RequestCreateIn, user: VerifiedCustomer, db: DB):
     tech = db.scalar(select(TechnicianProfile).where(TechnicianProfile.slug == data.technician_id))
     if tech is None or tech.verification_status not in LISTED_STATUSES or tech.user.status != AccountStatus.ACTIVE:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
@@ -292,7 +292,7 @@ def post_progress(request_id: str, data: s.RequestProgressIn, user: CurrentUser,
 
 
 @router.post("/{request_id}/review", response_model=s.ReviewOut, status_code=status.HTTP_201_CREATED)
-def review_request(request_id: str, data: s.ReviewCreateIn, user: CustomerUser, db: DB):
+def review_request(request_id: str, data: s.ReviewCreateIn, user: VerifiedCustomer, db: DB):
     req = load_request(db, request_id, user)
     if req.customer_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
