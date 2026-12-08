@@ -44,3 +44,6 @@ services:
       # Profile photos: "API environment variable" from the Cloudinary dashboard.
       - key: CLOUDINARY_URL
         sync: false
+      # Secret for the reminder endpoint called by cron-job.org (see DEPLOYMENT.md, step 8).
+      - key: CRON_SECRET
+        sync: false
