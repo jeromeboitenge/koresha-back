@@ -47,3 +47,6 @@ services:
       # Secret for the reminder endpoint called by cron-job.org (see DEPLOYMENT.md, step 8).
       - key: CRON_SECRET
         sync: false
+      # Error monitoring (see DEPLOYMENT.md, step 9). Optional.
+      - key: SENTRY_DSN
+        sync: false
