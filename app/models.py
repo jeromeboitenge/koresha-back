@@ -317,6 +317,8 @@ class Appointment(TimestampMixin, Base):
         enum_type(AppointmentStatus, "appointment_status"), nullable=False, default=AppointmentStatus.SCHEDULED
     )
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    # Set once the "within 24 hours" email has gone out, so each appointment is reminded only once.
+    reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     request: Mapped[RepairRequest] = relationship(lazy="joined")
 

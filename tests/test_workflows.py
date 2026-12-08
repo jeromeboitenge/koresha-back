@@ -32,7 +32,7 @@ def test_full_repair_lifecycle(client, customer, technician):
     r = _new_request(client, customer)
     assert r.status_code == 201, r.text
     req = r.json()
-    assert req["code"].startswith("REQ-") and req["estimate"] == 45 and req["status"] == "pending"
+    assert req["code"].startswith("REQ-") and req["estimate"] == 63_000 and req["status"] == "pending"
     rid = req["id"]
 
     jobs = client.get(f"{API}/requests", headers=technician, params={"status": "pending"}).json()
@@ -136,12 +136,16 @@ def test_notifications_and_saved(client, customer):
 def test_technician_workspace(client, technician):
     me = client.get(f"{API}/technician/me", headers=technician).json()
     assert me["id"] == "marcus-vance" and me["verificationStatus"] == "verified"
-    r = client.post(f"{API}/technician/me/services", headers=technician, json={"name": "Keyboard swap", "price": 99, "duration": "2 hours"})
+    r = client.post(
+        f"{API}/technician/me/services", headers=technician, json={"name": "Keyboard swap", "price": 99_000, "duration": "2 hours"}
+    )
     svc = next(s for s in r.json()["services"] if s["name"] == "Keyboard swap")
     r = client.put(
-        f"{API}/technician/me/services/{svc['id']}", headers=technician, json={"name": "Keyboard swap", "price": 89, "duration": "90 mins"}
+        f"{API}/technician/me/services/{svc['id']}",
+        headers=technician,
+        json={"name": "Keyboard swap", "price": 89_000, "duration": "90 mins"},
     )
-    assert next(s for s in r.json()["services"] if s["id"] == svc["id"])["priceLabel"] == "$89"
+    assert next(s for s in r.json()["services"] if s["id"] == svc["id"])["priceLabel"] == "RWF 89,000"
     r = client.delete(f"{API}/technician/me/services/{svc['id']}", headers=technician)
     assert svc["id"] not in [s["id"] for s in r.json()["services"]]
 
@@ -152,9 +156,9 @@ def test_technician_workspace(client, technician):
     assert len(earnings["monthly"]) == 6 and len(earnings["weekly"]) == 7
     too_much = earnings["availableBalance"] + 1
     assert client.post(f"{API}/technician/me/payouts", headers=technician, json={"amount": too_much}).status_code == 422
-    assert client.post(f"{API}/technician/me/payouts", headers=technician, json={"amount": 5}).status_code == 422
-    r = client.post(f"{API}/technician/me/payouts", headers=technician, json={"amount": 50})
-    assert r.status_code == 201 and r.json()["availableBalance"] == round(earnings["availableBalance"] - 50, 2)
+    assert client.post(f"{API}/technician/me/payouts", headers=technician, json={"amount": 500}).status_code == 422  # below RWF 1,000
+    r = client.post(f"{API}/technician/me/payouts", headers=technician, json={"amount": 50_000})
+    assert r.status_code == 201 and r.json()["availableBalance"] == round(earnings["availableBalance"] - 50_000, 2)
 
     reviews = client.get(f"{API}/reviews/mine", headers=technician).json()
     target = next(rv for rv in reviews if not rv["reply"])

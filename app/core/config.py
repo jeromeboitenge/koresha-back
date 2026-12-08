@@ -33,6 +33,15 @@ class Settings(BaseSettings):
     brevo_api_key: str = ""
     email_from_address: str = ""
     email_from_name: str = "Koresha"
+    # Error monitoring: the DSN from your Sentry project (Settings → Client Keys). Empty = off.
+    sentry_dsn: str = ""
+    sentry_traces_sample_rate: float = 0.0
+
+    # Appointment reminders: checked every few minutes while the API is awake, and by an external
+    # scheduler calling POST /api/v1/internal/reminders with the X-Cron-Secret header (Render's free
+    # plan sleeps when idle). Leave CRON_SECRET empty to disable that endpoint.
+    cron_secret: str = ""
+    reminder_check_minutes: int = 10
     # Email verification codes.
     email_code_minutes: int = 10
     email_code_max_attempts: int = 5

@@ -21,6 +21,7 @@ dependencies = [
   "Pillow>=11,<13",
   "slowapi>=0.1.9,<1",
   "email-validator>=2.2,<3",
+  "sentry-sdk[fastapi]>=2.20,<3",
 ]
 
 [project.optional-dependencies]

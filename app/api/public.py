@@ -12,11 +12,12 @@ from app.core.enums import AccountStatus, RequestStatus, VerificationStatus
 from app.core.security import aware
 from app.models import RepairRequest, ServiceCategory, TechnicianProfile, User
 from app.services.core import category_out, technician_card, technician_detail
+from app.services.geo import distance_km
 
 router = APIRouter(tags=["marketplace"])
 
 LISTED_STATUSES = (VerificationStatus.VERIFIED, VerificationStatus.PENDING)
-Sort = Literal["recommended", "rating", "reviews", "experience", "price-low"]
+Sort = Literal["recommended", "rating", "reviews", "experience", "price-low", "nearest"]
 
 
 def _listed():
@@ -69,6 +70,8 @@ def list_technicians(
     sort: Sort = "recommended",
     limit: int = Query(default=24, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    lat: float | None = Query(default=None, ge=-90, le=90, description="Visitor latitude, for distances"),
+    lng: float | None = Query(default=None, ge=-180, le=180, description="Visitor longitude, for distances"),
 ):
     stmt = _listed()
     if min_rating > 0:
@@ -95,7 +98,18 @@ def list_technicians(
         techs = [t for t in techs if needle in haystack(t)]
 
     cards = [technician_card(t) for t in techs]
-    if sort == "rating":
+    if lat is not None and lng is not None:
+        by_id = {t.slug: t for t in techs}
+        cards = [
+            c.model_copy(update={"distance_km": round(distance_km(lat, lng, t.latitude, t.longitude), 1)})
+            if (t := by_id[c.id]).has_location
+            else c
+            for c in cards
+        ]
+    if sort == "nearest":
+        # Technicians who pinned their workshop come first, closest first; the rest keep their order.
+        cards.sort(key=lambda c: (c.distance_km is None, c.distance_km or 0))
+    elif sort == "rating":
         cards.sort(key=lambda c: (c.rating, c.review_count), reverse=True)
     elif sort == "reviews":
         cards.sort(key=lambda c: c.review_count, reverse=True)

@@ -3,7 +3,7 @@ from sqlalchemy import select
 
 from app import schemas as s
 from app.api.public import LISTED_STATUSES
-from app.core.deps import DB, CurrentUser, CustomerUser, parse_uuid
+from app.core.deps import DB, CurrentUser, VerifiedCustomer, parse_uuid
 from app.core.enums import (
     AccountStatus,
     ActivityTone,
@@ -32,6 +32,7 @@ from app.services.core import (
     review_out,
     with_unique_number,
 )
+from app.services.reminders import format_when, is_urgent, request_details
 
 router = APIRouter(prefix="/requests", tags=["repair requests"])
 
@@ -76,7 +77,7 @@ def ensure_conversation(db: DB, req: RepairRequest) -> Conversation:
 
 
 @router.post("", response_model=s.RequestOut, status_code=status.HTTP_201_CREATED)
-def create_request(data: s.RequestCreateIn, user: CustomerUser, db: DB):
+def create_request(data: s.RequestCreateIn, user: VerifiedCustomer, db: DB):
     tech = db.scalar(select(TechnicianProfile).where(TechnicianProfile.slug == data.technician_id))
     if tech is None or tech.verification_status not in LISTED_STATUSES or tech.user.status != AccountStatus.ACTIVE:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
@@ -133,13 +134,21 @@ def create_request(data: s.RequestCreateIn, user: CustomerUser, db: DB):
         )
     )
     conv.last_message_at = utcnow()
+    urgent = is_urgent(req.preferred_at)
     notify(
         db,
         tech.user_id,
         NotificationKind.REQUEST,
-        f"New request from {user.name}",
-        f"{req.device} · {req.service_name}",
+        f"Urgent request from {user.name}" if urgent else f"New request from {user.name}",
+        (
+            f"{user.first_name} needs a {req.service_name} for their {req.device} by {format_when(req.preferred_at)}. "
+            "Accept or decline it soon."
+            if urgent and req.preferred_at
+            else f"{req.device} · {req.service_name}"
+        ),
         "/technician/dashboard?section=jobs",
+        email=urgent,
+        details=request_details(req) if urgent else (),
     )
     log_activity(
         db,
@@ -283,7 +292,7 @@ def post_progress(request_id: str, data: s.RequestProgressIn, user: CurrentUser,
 
 
 @router.post("/{request_id}/review", response_model=s.ReviewOut, status_code=status.HTTP_201_CREATED)
-def review_request(request_id: str, data: s.ReviewCreateIn, user: CustomerUser, db: DB):
+def review_request(request_id: str, data: s.ReviewCreateIn, user: VerifiedCustomer, db: DB):
     req = load_request(db, request_id, user)
     if req.customer_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")

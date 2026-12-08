@@ -18,6 +18,8 @@ from app.core.config import get_settings
 from app.core.security import aware, hash_token, utcnow
 from app.models import CodePurpose, EmailVerificationCode, User
 from app.services.email import send_email
+from app.services.email_templates import EmailContent, render
+from app.services.notify_email import site_url
 
 
 class CodeCooldown(Exception):
@@ -28,18 +30,33 @@ class CodeCooldown(Exception):
         self.wait = wait
 
 
-_EMAIL_COPY = {
-    CodePurpose.VERIFY_EMAIL: (
-        "Your Koresha verification code: {code}",
-        "Your Koresha verification code is",
-        "If you didn't create a Koresha account, ignore this email.",
-    ),
-    CodePurpose.RESET_PASSWORD: (
-        "Your Koresha password reset code: {code}",
-        "Use this code to reset your Koresha password:",
-        "If you didn't ask to reset your password, ignore this email; your password stays the same.",
-    ),
-}
+def _code_email(purpose: str, user: User, code: str, minutes: int) -> EmailContent:
+    if purpose == CodePurpose.RESET_PASSWORD:
+        return EmailContent(
+            subject=f"{code} is your Koresha password reset code",
+            preheader=f"Use {code} to choose a new password. It expires in {minutes} minutes.",
+            heading="Reset your password",
+            greeting_name=user.first_name,
+            paragraphs=["We received a request to reset the password for your Koresha account. Enter this code to choose a new one:"],
+            code=code,
+            code_caption=f"Expires in {minutes} minutes · use it once",
+            footnote=(
+                "Didn't ask for this? Ignore this email: your password stays the same. "
+                "Never share this code; Koresha will never ask you for it."
+            ),
+            reason="You're receiving this because a password reset was requested for your Koresha account.",
+        )
+    return EmailContent(
+        subject=f"{code} is your Koresha verification code",
+        preheader=f"Enter {code} to confirm your email. It expires in {minutes} minutes.",
+        heading="Confirm your email",
+        greeting_name=user.first_name,
+        paragraphs=["Welcome to Koresha! Enter this code to confirm your email address and continue setting up your account:"],
+        code=code,
+        code_caption=f"Expires in {minutes} minutes · use it once",
+        footnote="Didn't create a Koresha account? You can safely ignore this email.",
+        reason="You're receiving this because this email address was used to create a Koresha account.",
+    )
 
 
 def _new_code() -> str:
@@ -90,20 +107,8 @@ def issue_code(db: Session, user: User, purpose: str = CodePurpose.VERIFY_EMAIL,
     )
     db.flush()
 
-    subject, intro, footer = _EMAIL_COPY[purpose]
-    minutes = settings.email_code_minutes
-    send_email(
-        to=user.email,
-        to_name=user.name,
-        subject=subject.format(code=code),
-        text=f"Hello {user.first_name},\n\n{intro} {code}.\nIt expires in {minutes} minutes. {footer}\n",
-        html=(
-            f"<p>Hello {user.first_name},</p>"
-            f"<p>{intro}</p>"
-            f'<p style="font-size:28px;font-weight:700;letter-spacing:6px">{code}</p>'
-            f"<p>It expires in {minutes} minutes. {footer}</p>"
-        ),
-    )
+    email = render(_code_email(purpose, user, code, settings.email_code_minutes), site_url())
+    send_email(to=user.email, to_name=user.name, subject=email.subject, text=email.text, html=email.html)
     return code
 
 

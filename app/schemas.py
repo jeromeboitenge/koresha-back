@@ -98,6 +98,8 @@ class AuthOut(Schema):
     access_token: str
     token_type: str = "Bearer"
     expires_in: int
+    # Mobile app only (X-Koresha-Client: mobile): browsers get it as an httpOnly cookie instead.
+    refresh_token: str | None = None
     # Development only (ALLOW_DEV_TOKENS): the email code, since no mail may be configured locally.
     dev_code: str | None = None
 
@@ -228,6 +230,8 @@ class TechnicianCardOut(Schema):
     available_today: bool
     next_available: str
     service_modes: list[ServiceMode]
+    # Straight-line distance from the visitor, when they shared their location.
+    distance_km: float | None = None
 
 
 class TechnicianDetailOut(TechnicianCardOut):
@@ -303,7 +307,7 @@ class RequestOut(Schema):
 class RequestStatusIn(Schema):
     status: RequestStatus
     note: str | None = Field(default=None, max_length=1000)
-    estimate: float | None = Field(default=None, ge=0, le=1_000_000)
+    estimate: float | None = Field(default=None, ge=0, le=100_000_000)
 
 
 class RequestProgressIn(Schema):
@@ -400,7 +404,7 @@ class NotificationOut(Schema):
 
 class ServiceIn(Schema):
     name: Text160
-    price: float = Field(ge=0, le=1_000_000)
+    price: float = Field(ge=0, le=100_000_000)
     duration: str = Field(min_length=1, max_length=60)
     category: str | None = Field(default=None, max_length=100)
 
@@ -466,7 +470,7 @@ class EarningsOut(Schema):
 
 
 class WithdrawIn(Schema):
-    amount: float = Field(ge=20, le=1_000_000)
+    amount: float = Field(ge=1000, le=100_000_000)  # RWF
 
 
 class ReplyIn(Schema):

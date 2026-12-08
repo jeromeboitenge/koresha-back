@@ -34,6 +34,7 @@ from app.models import (
     TechnicianService,
     User,
 )
+from app.services import currency
 from app.services.notify_email import PendingEmail, queue_email
 
 log = logging.getLogger("koresha.core")
@@ -51,9 +52,7 @@ def dollars(value: int) -> float:
 
 
 def money_label(value_cents: int, note: str | None = None) -> str:
-    amount = value_cents / 100
-    text = f"${amount:,.0f}" if amount == int(amount) else f"${amount:,.2f}"
-    return f"{text}{note or ''}"
+    return currency.money_label(value_cents, note)
 
 
 def is_online(user: User) -> bool:
@@ -86,12 +85,17 @@ def notify(
     detail: str,
     link: str | None = None,
     *,
-    email: bool = True,
+    email: bool = False,
+    details: tuple[tuple[str, str], ...] = (),
 ) -> None:
-    """In-app notification, plus an email copy (sent after commit, if the user's preferences allow)."""
+    """In-app notification. Pass email=True only for urgent, time-sensitive items: an email copy is
+    then sent after commit, if the user's preferences allow (emails are limited, see notify_email)."""
     db.add(Notification(user_id=user_id, kind=kind, title=title[:180], detail=detail[:1000], link=link))
     if email:
-        queue_email(db, PendingEmail(user_id=user_id, kind=kind, title=title[:180], detail=detail[:1000], link=link))
+        queue_email(
+            db,
+            PendingEmail(user_id=user_id, kind=kind, title=title[:180], detail=detail[:1000], link=link, details=details),
+        )
 
 
 def log_activity(db: Session, action: str, title: str, detail: str, tone: ActivityTone, actor_id: uuid.UUID | None = None) -> None:
@@ -137,7 +141,7 @@ def ensure_main_admin(db: Session) -> None:
         log.info("Promoted %s to main administrator", main)
 
 
-def notify_admins(db: Session, kind: NotificationKind, title: str, detail: str, link: str | None = None, *, email: bool = True) -> None:
+def notify_admins(db: Session, kind: NotificationKind, title: str, detail: str, link: str | None = None, *, email: bool = False) -> None:
     for admin_id in db.scalars(select(User.id).where(User.role == UserRole.ADMIN, User.status == AccountStatus.ACTIVE)):
         notify(db, admin_id, kind, title, detail, link, email=email)
 

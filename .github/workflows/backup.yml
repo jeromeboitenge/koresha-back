@@ -1,0 +1,56 @@
+# Nightly encrypted database backup, kept for 30 days as a workflow artifact.
+#
+# Repository secrets (Settings → Secrets and variables → Actions):
+#   BACKUP_DATABASE_URL  the Neon connection string (postgresql://...)
+#   BACKUP_PASSPHRASE    a long passphrase; you need it to restore, so store it somewhere safe
+#
+# Restore: see DEPLOYMENT.md → "Backups".
+name: Database backup
+
+on:
+  schedule:
+    - cron: "30 1 * * *" # 01:30 UTC every night (03:30 in Kigali)
+  workflow_dispatch: {}
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check secrets
+        env:
+          DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          if [ -z "$DATABASE_URL" ] || [ -z "$PASSPHRASE" ]; then
+            echo "::error::Set the BACKUP_DATABASE_URL and BACKUP_PASSPHRASE repository secrets."
+            exit 1
+          fi
+
+      - name: Dump with PostgreSQL 17 tools
+        env:
+          DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+        run: |
+          # pg_dump wants a plain postgresql:// URL (the app's driver suffix isn't understood).
+          URL="${DATABASE_URL/postgresql+psycopg:/postgresql:}"
+          URL="${URL/postgres:\/\//postgresql:\/\/}"
+          docker run --rm -e URL="$URL" -v "$PWD:/out" postgres:17-alpine \
+            sh -c 'pg_dump --format=custom --no-owner --no-privileges --file=/out/koresha.dump "$URL"'
+          ls -lh koresha.dump
+
+      - name: Encrypt
+        env:
+          PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          STAMP=$(date -u +%Y-%m-%dT%H%MZ)
+          echo "STAMP=$STAMP" >> "$GITHUB_ENV"
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$PASSPHRASE" \
+            --symmetric --cipher-algo AES256 --output "koresha-$STAMP.dump.gpg" koresha.dump
+          shred -u koresha.dump
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: koresha-db-${{ env.STAMP }}
+          path: koresha-*.dump.gpg
+          retention-days: 30
+          if-no-files-found: error
