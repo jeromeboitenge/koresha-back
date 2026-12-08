@@ -166,14 +166,13 @@ def register(request: Request, response: Response, data: s.RegisterIn, db: DB):
     db.flush()
     db.refresh(user)
     dev_code = None
-    if is_tech:
-        # Email the verification code now. A delivery failure must not lose the account:
-        # the technician can request a new code from the onboarding screen.
-        try:
-            code = issue_code(db, user, enforce_cooldown=False)
-            dev_code = code if get_settings().allow_dev_tokens else None
-        except EmailDeliveryError:
-            log.exception("Could not send the verification email to user %s", user.id)
+    # Every new account confirms its email with a code. A delivery failure must not lose the
+    # account: they can request a new code from the verification screen.
+    try:
+        code = issue_code(db, user, enforce_cooldown=False)
+        dev_code = code if get_settings().allow_dev_tokens else None
+    except EmailDeliveryError:
+        log.exception("Could not send the verification email to user %s", user.id)
     auth = _issue(db, request, response, user)
     auth.dev_code = dev_code
     return auth
@@ -204,6 +203,7 @@ def verify_email(request: Request, data: s.VerifyEmailIn, user: CurrentUser, db:
     tech = user.technician if user.role == UserRole.TECHNICIAN else None
     was_complete = tech.onboarding_complete if tech else True
     verify_code(db, user, data.code)
+    apply_main_admin(user)  # the owner becomes admin as soon as they prove the email
     if tech is not None:
         announce_if_onboarded(db, tech, was_complete)
     if user.role == UserRole.TECHNICIAN:
