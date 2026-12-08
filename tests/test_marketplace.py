@@ -25,7 +25,7 @@ def test_technician_search_filters_and_sorts(client):
     prices = [t["startingPrice"] for t in by_price]
     assert prices == sorted(prices)
 
-    q = client.get(f"{API}/technicians", params={"q": "micro-soldering", "location": "Austin"}).json()["items"]
+    q = client.get(f"{API}/technicians", params={"q": "micro-soldering", "location": "Gasabo"}).json()["items"]
     assert [t["id"] for t in q] == ["marcus-vance"]
 
 
