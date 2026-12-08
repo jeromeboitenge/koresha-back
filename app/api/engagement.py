@@ -38,6 +38,7 @@ from app.services.core import (
     review_out,
     technician_card,
 )
+from app.services.reminders import appointment_details, format_when, is_urgent
 
 router = APIRouter(tags=["engagement"])
 
@@ -113,10 +114,22 @@ def create_appointment(request_id: str, data: s.AppointmentCreateIn, user: Curre
         created_by_id=user.id,
     )
     db.add(appt)
+    db.flush()
     other_id = req.customer_id if user.id != req.customer_id else req.technician.user_id
-    when = aware(data.starts_at).strftime("%a, %b %d at %H:%M UTC")
     link = "/customer/dashboard?section=appointments" if other_id == req.customer_id else "/technician/dashboard?section=schedule"
-    notify(db, other_id, NotificationKind.APPOINTMENT, "New appointment", f"{data.title} — {when}.", link)
+    urgent = is_urgent(data.starts_at)
+    notify(
+        db,
+        other_id,
+        NotificationKind.APPOINTMENT,
+        "New appointment",
+        f"{user.name} booked {data.title} for {format_when(data.starts_at)}.",
+        link,
+        email=urgent,
+        details=appointment_details(appt) if urgent else (),
+    )
+    if urgent:
+        appt.reminder_sent_at = utcnow()  # this email doubles as the 24-hour reminder
     db.commit()
     db.refresh(appt)
     return _appointment_out(appt, user)
@@ -133,10 +146,13 @@ def update_appointment(appointment_id: str, data: s.AppointmentUpdateIn, user: C
     is_tech = req.technician.user_id == user.id
     if data.status == AppointmentStatus.COMPLETED and not is_tech:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the technician can complete an appointment")
+    was_urgent = is_urgent(appt.starts_at)
     if data.starts_at is not None or data.duration_minutes is not None:
         starts = data.starts_at or appt.starts_at
         duration = data.duration_minutes or appt.duration_minutes
         _check_slot(db, req, starts, duration, exclude=appt.id)
+        if data.starts_at is not None and aware(data.starts_at) != aware(appt.starts_at):
+            appt.reminder_sent_at = None  # new time, new reminder
         appt.starts_at, appt.duration_minutes = starts, duration
         change = f"rescheduled to {aware(starts).strftime('%a, %b %d at %H:%M UTC')}"
     else:
@@ -148,7 +164,23 @@ def update_appointment(appointment_id: str, data: s.AppointmentUpdateIn, user: C
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Nothing to update")
     other_id = req.customer_id if is_tech else req.technician.user_id
     link = "/customer/dashboard?section=appointments" if is_tech else "/technician/dashboard?section=schedule"
-    notify(db, other_id, NotificationKind.APPOINTMENT, f"Appointment {change.split(' ')[0]}", f"{user.name}: {appt.title} {change}.", link)
+    # Email only changes that matter within the next 24 hours: a cancellation of a near appointment,
+    # or a (re)scheduled time that is now near. Completions are in-app only.
+    cancelled_soon = appt.status == AppointmentStatus.CANCELLED and was_urgent
+    scheduled_soon = appt.status == AppointmentStatus.SCHEDULED and is_urgent(appt.starts_at) and appt.reminder_sent_at is None
+    urgent = cancelled_soon or scheduled_soon
+    notify(
+        db,
+        other_id,
+        NotificationKind.APPOINTMENT,
+        f"Appointment {change.split(' ')[0]}",
+        f"{user.name}: {appt.title} {change}.",
+        link,
+        email=urgent,
+        details=appointment_details(appt) if urgent else (),
+    )
+    if scheduled_soon:
+        appt.reminder_sent_at = utcnow()
     db.commit()
     db.refresh(appt)
     return _appointment_out(appt, user)
@@ -267,10 +299,8 @@ def send_message(conversation_id: str, data: s.MessageCreateIn, user: CurrentUse
         )
     )
     if existing is None:
-        # Email only if they're away; someone online sees it in the app straight away.
-        recipient_user = db.get(User, recipient)
-        away = recipient_user is not None and not is_online(recipient_user)
-        notify(db, recipient, NotificationKind.MESSAGE, f"New message from {user.first_name}", f"“{body[:140]}”", link, email=away)
+        # In-app only: chat is never emailed (emails are reserved for urgent items).
+        notify(db, recipient, NotificationKind.MESSAGE, f"New message from {user.first_name}", f"“{body[:140]}”", link)
     db.commit()
     db.refresh(msg)
     return s.MessageOut(id=str(msg.id), sender_id=str(user.id), mine=True, body=msg.body, created_at=msg.created_at)
