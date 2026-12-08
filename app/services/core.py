@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Callable
 from datetime import timedelta
@@ -34,6 +35,8 @@ from app.models import (
     User,
 )
 from app.services.notify_email import PendingEmail, queue_email
+
+log = logging.getLogger("koresha.core")
 
 ONLINE_WINDOW = timedelta(minutes=5)
 T = TypeVar("T")
@@ -93,6 +96,45 @@ def notify(
 
 def log_activity(db: Session, action: str, title: str, detail: str, tone: ActivityTone, actor_id: uuid.UUID | None = None) -> None:
     db.add(ActivityEvent(action=action, title=title[:180], detail=detail[:1000], tone=tone, actor_id=actor_id))
+
+
+def apply_main_admin(user: User) -> bool:
+    """Make the configured main admin an active administrator. Returns True if anything changed.
+
+    Only applies once the account has proved it owns the address (verified email), so nobody can
+    claim admin rights by signing up with the owner's email first. Technician accounts are left
+    alone: converting them would orphan their technician profile.
+    """
+    from app.core.config import get_settings
+
+    main = get_settings().main_admin_email.strip().lower()
+    if not main or user.email.lower() != main or not user.email_verified:
+        return False
+    if user.role == UserRole.TECHNICIAN:
+        log.warning("MAIN_ADMIN_EMAIL %s belongs to a technician account; not promoting it", user.email)
+        return False
+    changed = user.role != UserRole.ADMIN or user.status != AccountStatus.ACTIVE
+    user.role = UserRole.ADMIN
+    user.status = AccountStatus.ACTIVE
+    user.status_reason = None
+    return changed
+
+
+def ensure_main_admin(db: Session) -> None:
+    """Called at startup: promote the main admin account if it already exists."""
+    from app.core.config import get_settings
+
+    main = get_settings().main_admin_email.strip().lower()
+    if not main:
+        return
+    user = db.scalar(select(User).where(func.lower(User.email) == main))
+    if user is None:
+        log.info("Main admin %s has no account yet", main)
+    elif not user.email_verified:
+        log.warning("Main admin %s hasn't verified their email; reset the password once to verify it", main)
+    elif apply_main_admin(user):
+        db.commit()
+        log.info("Promoted %s to main administrator", main)
 
 
 def notify_admins(db: Session, kind: NotificationKind, title: str, detail: str, link: str | None = None, *, email: bool = True) -> None:
