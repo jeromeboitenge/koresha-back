@@ -1,11 +1,18 @@
-from fastapi import APIRouter, HTTPException, status
-from sqlalchemy import select
+import logging
+
+from fastapi import APIRouter, HTTPException, Query, Request, status
+from sqlalchemy import delete, select
 
 from app import schemas as s
 from app.core.deps import DB, CurrentUser
-from app.core.enums import UserRole
-from app.models import User
-from app.services.core import user_out
+from app.core.enums import ActivityTone, UserRole
+from app.core.ratelimit import limiter
+from app.core.security import utcnow, verify_password
+from app.models import PushToken, User
+from app.services.account_deletion import CannotDelete, delete_account
+from app.services.core import log_activity, user_out
+
+log = logging.getLogger("koresha.account")
 
 router = APIRouter(prefix="/users", tags=["account"])
 
@@ -35,3 +42,41 @@ def update_me(data: s.ProfileUpdateIn, user: CurrentUser, db: DB):
     db.commit()
     db.refresh(user)
     return user_out(user)
+
+
+@router.put("/me/push-token", response_model=s.Ok)
+def register_push_token(data: s.PushTokenIn, user: CurrentUser, db: DB):
+    """The mobile app registers its Expo push token after sign-in. A phone that changes hands
+    (sign-out, sign-in as someone else) moves its token to the new account."""
+    existing = db.scalar(select(PushToken).where(PushToken.token == data.token))
+    if existing:
+        existing.user_id, existing.platform, existing.last_seen_at = user.id, data.platform, utcnow()
+    else:
+        db.add(PushToken(user_id=user.id, token=data.token, platform=data.platform))
+    db.commit()
+    return s.Ok(message="Push notifications are on for this device")
+
+
+@router.delete("/me/push-token", response_model=s.Ok)
+def remove_push_token(user: CurrentUser, db: DB, token: str = Query(min_length=10, max_length=255)):
+    """Called by the app when signing out, so the phone stops receiving this account's pushes."""
+    db.execute(delete(PushToken).where(PushToken.user_id == user.id, PushToken.token == token))
+    db.commit()
+    return s.Ok(message="Push notifications are off for this device")
+
+
+@router.post("/me/delete", response_model=s.Ok)
+@limiter.limit("5/hour")
+def delete_me(request: Request, data: s.DeleteAccountIn, user: CurrentUser, db: DB):
+    """Permanently delete the signed-in account (asks for the password again)."""
+    if not verify_password(data.password, user.password_hash):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That password is incorrect")
+    role = user.role.value
+    try:
+        delete_account(db, user)
+    except CannotDelete as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    log_activity(db, "account_deleted", "Account deleted", f"A {role} deleted their account.", ActivityTone.RED)
+    db.commit()
+    log.info("Account %s deleted by its owner", user.id)
+    return s.Ok(message="Your account has been deleted")

@@ -81,6 +81,9 @@ class User(TimestampMixin, Base):
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     preferences: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when the person deleted their account: personal data is erased and the row is kept only so
+    # the other side of past repairs, messages and reviews still makes sense ("Deleted user").
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status_reason: Mapped[str | None] = mapped_column(String(1000))
 
     technician: Mapped[TechnicianProfile | None] = relationship(back_populates="user", uselist=False)
@@ -123,6 +126,18 @@ class RefreshToken(Base):
 class CodePurpose:
     VERIFY_EMAIL = "verify_email"
     RESET_PASSWORD = "reset_password"
+
+
+class PushToken(Base):
+    """An Expo push token for one installation of the mobile app."""
+
+    __tablename__ = "push_tokens"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    platform: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = created_col()
+    last_seen_at: Mapped[datetime] = created_col()
 
 
 class EmailVerificationCode(Base):

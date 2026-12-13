@@ -87,6 +87,15 @@ class RegisterIn(Schema):
     bio: str | None = Field(default=None, max_length=2000)
 
 
+class PushTokenIn(Schema):
+    token: str = Field(min_length=10, max_length=255, pattern=r"^Expo(nent)?PushToken\[.+\]$")
+    platform: Literal["ios", "android"]
+
+
+class DeleteAccountIn(Schema):
+    password: str = Field(min_length=1, max_length=128)
+
+
 class LoginIn(Schema):
     email: Email
     password: str = Field(min_length=1, max_length=128)
