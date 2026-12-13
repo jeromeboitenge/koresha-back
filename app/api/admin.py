@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, or_, select, update
 
 from app import schemas as s
+from app.cleanup_demo import DEMO_DOMAIN, Plan, apply_plan, build_plan
 from app.core.deps import DB, AdminUser, parse_uuid
 from app.core.enums import (
     AccountStatus,
@@ -437,6 +438,39 @@ def decide_payout(payout_id: str, data: s.PayoutDecisionIn, admin: AdminUser, db
     db.commit()
     db.refresh(payout)
     return _payout_out(payout)
+
+
+def _demo_data_out(plan: Plan) -> s.DemoDataOut:
+    return s.DemoDataOut(
+        accounts=len(plan.users),
+        items=[s.DemoDataCount(label=label, count=count) for label, count in plan.counts.items() if count],
+        real_technicians_affected=len(plan.real_technicians_reviewed),
+    )
+
+
+@router.get("/demo-data", response_model=s.DemoDataOut)
+def demo_data(_: AdminUser, db: DB):
+    """Everything that belongs to the sample @demo.koresha accounts created by `python -m app.seed`."""
+    return _demo_data_out(build_plan(db))
+
+
+@router.post("/demo-data/delete", response_model=s.DemoDataOut)
+def delete_demo_data(_: s.DemoDataDeleteIn, admin: AdminUser, db: DB):
+    """Permanently delete every demo account and everything attached to it, in one transaction."""
+    if admin.email.lower().endswith(f"@{DEMO_DOMAIN}"):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "You are signed in with a demo account. Sign in with your own administrator account to remove demo data.",
+        )
+    plan = build_plan(db)
+    removed = _demo_data_out(plan)
+    if not plan.users:
+        return removed
+    apply_plan(db, plan)
+    summary = ", ".join(f"{item.count} {item.label}" for item in removed.items)
+    log_activity(db, "demo.deleted", "Demo data removed", f"{admin.name} removed the sample data: {summary}.", ActivityTone.RED, admin.id)
+    db.commit()
+    return removed
 
 
 @router.get("/activity", response_model=list[s.ActivityOut])
