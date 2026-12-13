@@ -78,6 +78,7 @@ def delete_account(db: Session, user: User) -> None:
         tech.verification_documents = []
         tech.latitude = None
         tech.longitude = None
+        tech.payout_method = None  # a mobile-money number is personal data
     db.execute(update(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None)).values(revoked_at=now))
 
     user.email = f"deleted-{user.id.hex}@{DELETED_DOMAIN}"
