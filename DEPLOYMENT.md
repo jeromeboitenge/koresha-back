@@ -73,7 +73,6 @@ In Vercel → your project → **Settings → Environment Variables**, add these
 | `API_PROXY_TARGET` | your Render address, e.g. `https://koresha-api.onrender.com` |
 | `PROXY_SECRET` | the same value as `PROXY_SECRET` on Render |
 | `VITE_SITE_URL` | `https://koresha.boitenge.com` (the public address; required for search engines) |
-| `VITE_SHOW_DEMO_ACCOUNTS` | leave unset for a real launch; `true` only on a demo deployment |
 
 Then **Deployments → ⋯ → Redeploy** so the new values are built in.
 
@@ -194,8 +193,13 @@ transfer and records it.
 ## 9. Production readiness
 
 ### Remove the demo data before real customers arrive
-The demo seed created fake technicians, reviews and a demo administrator whose password is public.
-From this folder, with your Neon connection string:
+The demo seed created sample technicians, reviews and a demo administrator whose password is public.
+Remove them before you open the site to real customers.
+
+**From the dashboard (easiest):** sign in with your own administrator account (not the demo
+admin), open **Demo data** in the admin menu, check the counts, type `DELETE` and confirm.
+
+**From a terminal:** in this folder, with your Neon connection string:
 
 ```sh
 DATABASE_URL='your-neon-connection-string' .venv/bin/python -m app.cleanup_demo          # dry run
@@ -204,7 +208,8 @@ DATABASE_URL='your-neon-connection-string' .venv/bin/python -m app.cleanup_demo 
 
 The dry run lists what would be deleted and changes nothing. `--apply` asks you to type `DELETE`,
 then removes every `@demo.koresha` account and everything belonging to it in one transaction. Real
-accounts and the repair categories are kept. Afterwards remove `VITE_SHOW_DEMO_ACCOUNTS` in Vercel.
+accounts and the repair categories are kept. Both ways do the same thing and record it in the
+admin activity log.
 
 ### Automatic checks
 Every push and pull request runs `.github/workflows/ci.yml`: lint, the test suite, and all database
@@ -262,7 +267,7 @@ starts, and the reminder loop runs continuously.
 - **Starting fresh for real users.** Create a new Neon database, run only
   `alembic upgrade head` (skip the seed), then create your administrator with
   `.venv/bin/python -m app.create_admin you@example.com "Your Name"` (it asks for a password),
-  and leave `VITE_SHOW_DEMO_ACCOUNTS` unset.
+  and sign in with it.
 - **Later, with your own domain** (for example `koresha.com`): you can keep this setup, or serve the
   API at `api.koresha.com` and the site at `koresha.com`; then set `VITE_API_URL` to the API's
   full address and add the site to `FRONTEND_ORIGINS`.
