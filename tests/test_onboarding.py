@@ -95,6 +95,8 @@ def test_code_locks_after_too_many_attempts(client):
         (data_url("image/png", JPEG), 422),  # declared PNG, actually JPEG bytes
         (data_url("image/jpeg", b"\xff\xd8\xff" + b"\x00" * 2_000_001), 413),  # too large
     ],
+    # Short ids: pytest puts the test id in an environment variable, which Windows caps at 32,767 characters.
+    ids=["not-an-image", "wrong-type", "too-large"],
 )
 def test_photo_validation(client, image, expected):
     _, headers = register_technician(client, f"aline.photo{expected}{len(image) % 997}@example.com")
