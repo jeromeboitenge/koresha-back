@@ -11,10 +11,11 @@ from app.core.security import utcnow, verify_password
 from app.models import PushToken, User
 from app.services.account_deletion import CannotDelete, delete_account
 from app.services.core import log_activity, user_out
-
-log = logging.getLogger("koresha.account")
+from app.services.email import EmailDeliveryError
+from app.services.verification import issue_code
 
 router = APIRouter(prefix="/users", tags=["account"])
+log = logging.getLogger("koresha.account")
 
 PREFERENCE_KEYS = {"requestUpdates", "messages", "reminders", "marketing", "twoFactor"}
 
@@ -24,10 +25,14 @@ def update_me(data: s.ProfileUpdateIn, user: CurrentUser, db: DB):
     if data.full_name is not None:
         first, _, last = data.full_name.partition(" ")
         user.first_name, user.last_name = first.strip(), last.strip()
-    if data.email is not None and data.email != user.email:
+    email_changed = data.email is not None and data.email != user.email
+    if email_changed:
         if db.scalar(select(User.id).where(User.email == data.email)):
             raise HTTPException(status.HTTP_409_CONFLICT, "That email is already in use")
         user.email = data.email
+        # A new address is unproven until its owner enters the code we send to it. Without this,
+        # anyone could claim an address they don't own (including MAIN_ADMIN_EMAIL).
+        user.email_verified_at = None
     if data.phone is not None:
         user.phone = data.phone.strip() or None
     if data.city is not None:
@@ -39,6 +44,12 @@ def update_me(data: s.ProfileUpdateIn, user: CurrentUser, db: DB):
         if unknown:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Unknown preferences: {', '.join(sorted(unknown))}")
         user.preferences = {**(user.preferences or {}), **data.preferences}
+    if email_changed:
+        try:
+            issue_code(db, user, enforce_cooldown=False)
+        except EmailDeliveryError:
+            # Keep the change: they can ask for a new code from the verification banner.
+            log.exception("Could not send the verification email to user %s", user.id)
     db.commit()
     db.refresh(user)
     return user_out(user)
