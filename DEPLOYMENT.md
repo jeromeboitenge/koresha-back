@@ -11,6 +11,9 @@ Browser ──► https://koresha.boitenge.com ──/api/v1/*──► https://
 
 Allow about 30 minutes. You need accounts on Neon, Render and Vercel (sign in with GitHub).
 
+**Running it on your own server instead?** Skip to [Your own server (Docker)](#your-own-server-docker):
+one command starts the database, the API and the website.
+
 ---
 
 ## 1. Create the database (Neon)
@@ -271,3 +274,103 @@ starts, and the reminder loop runs continuously.
 - **Later, with your own domain** (for example `koresha.com`): you can keep this setup, or serve the
   API at `api.koresha.com` and the site at `koresha.com`; then set `VITE_API_URL` to the API's
   full address and add the site to `FRONTEND_ORIGINS`.
+
+---
+
+## Your own server (Docker)
+
+Everything runs in three containers on one server: PostgreSQL, the API (`Dockerfile` here) and the
+website (`Dockerfile` in `koreshi`). Only the website is published, on `127.0.0.1:3000`; your
+HTTPS reverse proxy sends `koresha.boitenge.com` to it, and the website forwards `/api/v1/*` to the
+API inside Docker.
+
+```
+Browser ──HTTPS──► Nginx/Caddy ──► web :3000 ──/api/v1/*──► api :4000 ──► postgres
+```
+
+You need a Linux server with Docker and the Compose plugin (`docker compose version`), at least
+1 GB of RAM (2 GB to build comfortably), and the domain's DNS `A` record pointing at the server.
+
+**1. Get the code** (both repositories side by side):
+
+```sh
+mkdir -p ~/koresha && cd ~/koresha
+git clone https://github.com/jeromeboitenge/koresha-back.git
+git clone https://github.com/jeromeboitenge/koreshi.git
+```
+
+**2. Fill in the settings:**
+
+```sh
+cd ~/koresha/koresha-back
+cp deploy.env.example .env
+openssl rand -base64 36    # run three times: POSTGRES_PASSWORD, SECRET_KEY, PROXY_SECRET
+nano .env
+```
+
+Add the Brevo, Cloudinary and `CRON_SECRET` values as in steps 6 and 8. `.env` stays on the
+server: it is ignored by git.
+
+**3. Build and start:**
+
+```sh
+docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml ps      # all three "healthy" after a minute
+curl -I http://127.0.0.1:3000                    # HTTP/1.1 200 OK
+```
+
+The API creates and updates the database tables itself on every start. The database starts empty
+(no demo data): sign up on the site with `MAIN_ADMIN_EMAIL` and verify the email, and that account
+becomes the administrator.
+
+**4. Put HTTPS in front.** The reverse proxy **must set `X-Real-IP` itself** (overwriting what the
+browser sent), because rate limits are applied per visitor IP.
+
+Nginx (with a certificate from `certbot --nginx -d koresha.boitenge.com`):
+
+```nginx
+server {
+    server_name koresha.boitenge.com;
+    client_max_body_size 5m;
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    listen 443 ssl;    # lines added by certbot
+}
+```
+
+Or Caddy (gets the certificate by itself), in `/etc/caddy/Caddyfile`:
+
+```
+koresha.boitenge.com {
+    reverse_proxy 127.0.0.1:3000 {
+        header_up X-Real-IP {remote_host}
+    }
+}
+```
+
+**Updating** after new commits:
+
+```sh
+cd ~/koresha/koreshi && git pull
+cd ~/koresha/koresha-back && git pull
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+**Useful commands** (from `~/koresha/koresha-back`):
+
+| What | Command |
+| --- | --- |
+| Logs | `docker compose -f docker-compose.prod.yml logs -f api web` |
+| Make someone an admin | `docker compose -f docker-compose.prod.yml exec api python -m app.create_admin you@example.com "Your Name"` |
+| Back up the database | `docker compose -f docker-compose.prod.yml exec -T postgres pg_dump -U koresha -Fc koresha > koresha-$(date +%F).dump` |
+| Restore a backup | `docker compose -f docker-compose.prod.yml exec -T postgres pg_restore -U koresha -d koresha --clean --if-exists < koresha-DATE.dump` |
+
+Put the backup command in a daily cron job and copy the files off the server. The API runs all the
+time here, so appointment reminders go out without cron-job.org (step 8 is optional). If you
+change `SITE_URL` or `GOOGLE_SITE_VERIFICATION`, rebuild with `up -d --build`: they are built into
+the website.
