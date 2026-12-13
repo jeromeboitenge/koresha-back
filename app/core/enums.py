@@ -55,6 +55,7 @@ class ReportStatus(StrEnum):
 class PayoutStatus(StrEnum):
     PENDING = "pending"
     PAID = "paid"
+    REJECTED = "rejected"  # an administrator declined it; the amount returns to the balance
 
 
 class NotificationKind(StrEnum):
