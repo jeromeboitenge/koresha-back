@@ -494,6 +494,23 @@ class PayoutDecisionIn(Schema):
     reference: str | None = Field(default=None, max_length=160)
 
 
+class DemoDataCount(Schema):
+    label: str
+    count: int
+
+
+class DemoDataOut(Schema):
+    """What the sample (@demo.koresha) data consists of; `accounts` is 0 when there is none."""
+
+    accounts: int
+    items: list[DemoDataCount]
+    real_technicians_affected: int
+
+
+class DemoDataDeleteIn(Schema):
+    confirm: Literal["DELETE"]
+
+
 class EarningsOut(Schema):
     available_balance: float
     awaiting_confirmation: float = 0
