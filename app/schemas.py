@@ -6,7 +6,7 @@ import re
 from datetime import datetime
 from typing import Annotated, Generic, Literal, TypeVar
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
 
 from app.core.enums import (
@@ -308,6 +308,8 @@ class RequestOut(Schema):
     contact: str | None = None
     created_at: datetime
     updated_at: datetime
+    completed_at: datetime | None = None
+    confirmed_at: datetime | None = None
     has_review: bool
     conversation_id: str | None
     updates: list[RequestUpdateOut]
@@ -347,17 +349,20 @@ class AppointmentOut(Schema):
     status: AppointmentStatus
 
 
+MAX_APPOINTMENT_MINUTES = 720
+
+
 class AppointmentCreateIn(Schema):
     title: Text160
     starts_at: datetime
-    duration_minutes: int = Field(default=60, ge=10, le=720)
+    duration_minutes: int = Field(default=60, ge=10, le=MAX_APPOINTMENT_MINUTES)
     location: str = Field(default="", max_length=240)
     mode: ServiceMode | None = None
 
 
 class AppointmentUpdateIn(Schema):
     starts_at: datetime | None = None
-    duration_minutes: int | None = Field(default=None, ge=10, le=720)
+    duration_minutes: int | None = Field(default=None, ge=10, le=MAX_APPOINTMENT_MINUTES)
     status: AppointmentStatus | None = None
 
 
@@ -433,6 +438,14 @@ class TechnicianSelfUpdateIn(Schema):
     next_available: str | None = Field(default=None, max_length=80)
     warranty_days: int | None = Field(default=None, ge=0, le=730)
 
+    @model_validator(mode="after")
+    def no_null_required_fields(self):
+        """Omit a field to keep it; only business_name can be cleared with null (the others are required)."""
+        cleared = [name for name in self.model_fields_set if name != "business_name" and getattr(self, name) is None]
+        if cleared:
+            raise ValueError(f"{', '.join(sorted(cleared))} cannot be empty")
+        return self
+
 
 class TechnicianSelfOut(TechnicianDetailOut):
     profile_id: str
@@ -462,10 +475,29 @@ class PayoutOut(Schema):
     amount: float
     method: str
     status: PayoutStatus
+    processed_at: datetime | None = None
+    reference: str | None = None
+
+
+class PayoutMethodIn(Schema):
+    label: str = Field(min_length=4, max_length=120, description='e.g. "MTN MoMo · 0788 123 456"')
+
+
+class AdminPayoutOut(PayoutOut):
+    technician_name: str
+    technician_slug: str
+    technician_email: str
+
+
+class PayoutDecisionIn(Schema):
+    action: Literal["paid", "reject"]
+    reference: str | None = Field(default=None, max_length=160)
 
 
 class EarningsOut(Schema):
     available_balance: float
+    awaiting_confirmation: float = 0
+    auto_confirm_days: int = 3
     pending_payouts: float
     lifetime_earnings: float
     this_month: float
@@ -525,6 +557,7 @@ class AdminStatsOut(Schema):
     verified_technicians: int
     verified_share: float
     open_moderation: int
+    pending_payouts: int = 0
     gross_volume: float
     weekly_volume: list[SeriesPoint]
     weekly_change: float
