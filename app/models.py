@@ -293,6 +293,9 @@ class RepairRequest(TimestampMixin, Base):
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The customer confirmed the finished repair (or it was confirmed automatically after a few days).
+    # Only confirmed jobs count towards the technician's withdrawable balance.
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     customer: Mapped[User] = relationship(foreign_keys=[customer_id], lazy="joined")
     technician: Mapped[TechnicianProfile] = relationship(foreign_keys=[technician_id], lazy="joined")
@@ -439,6 +442,11 @@ class Payout(Base):
     method: Mapped[str] = mapped_column(String(120), nullable=False)
     status: Mapped[PayoutStatus] = mapped_column(enum_type(PayoutStatus, "payout_status"), nullable=False, default=PayoutStatus.PENDING)
     created_at: Mapped[datetime] = created_col()
+    # Filled in by the administrator who settles it: when, and the transfer reference (or why it was rejected).
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reference: Mapped[str | None] = mapped_column(String(160))
+
+    technician: Mapped[TechnicianProfile] = relationship(lazy="joined")
 
     __table_args__ = (CheckConstraint("amount_cents > 0", name="ck_payout_positive"),)
 
