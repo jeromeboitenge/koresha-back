@@ -21,7 +21,18 @@ class Settings(BaseSettings):
     public_api_docs: bool = True
     allow_dev_tokens: bool = False
     rate_limit_enabled: bool = True
+    # Optional: only needed if "enhanced push security" is turned on in the Expo project.
+    expo_access_token: str | None = None
     platform_fee_percent: int = 10
+    # A completed repair counts towards the technician's balance once the customer confirms it, or
+    # automatically this many days after completion if the customer doesn't respond.
+    auto_confirm_days: int = 3
+    # Seeded @demo.koresha accounts share a public password. In production they can't sign in
+    # unless this is set (for a temporary demo deployment only).
+    allow_demo_logins: bool = False
+    # Shared with the website's /api/v1 proxy, which passes the visitor's IP in X-Koresha-Client-IP.
+    # Rate limits trust that header only with this secret (empty = never trust it).
+    proxy_secret: str = ""
     jwt_issuer: str = "koresha-api"
     jwt_audience: str = "koresha-client"
 

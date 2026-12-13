@@ -10,6 +10,7 @@ from app.core.enums import (
     AccountStatus,
     ActivityTone,
     NotificationKind,
+    PayoutStatus,
     ReportStatus,
     RequestStatus,
     ReviewStatus,
@@ -19,6 +20,7 @@ from app.core.enums import (
 from app.core.security import aware, utcnow
 from app.models import (
     ActivityEvent,
+    Payout,
     RepairRequest,
     Report,
     Review,
@@ -27,7 +29,7 @@ from app.models import (
     User,
     UserSession,
 )
-from app.services.core import dollars, log_activity, notify, recalculate_rating
+from app.services.core import dollars, log_activity, money_label, notify, recalculate_rating
 
 router = APIRouter(prefix="/admin", tags=["administration"])
 
@@ -102,6 +104,7 @@ def stats(_: AdminUser, db: DB):
         verified_technicians=len(verified),
         verified_share=round(len(verified) / len(listed) * 100, 1) if listed else 0.0,
         open_moderation=open_moderation,
+        pending_payouts=count(select(func.count(Payout.id)).where(Payout.status == PayoutStatus.PENDING)),
         gross_volume=dollars(sum(r.estimate_cents for r in completed)),
         weekly_volume=weekly,
         weekly_change=round(change, 1),
@@ -120,7 +123,7 @@ def list_users(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
-    stmt = select(User)
+    stmt = select(User).where(User.deleted_at.is_(None))  # deleted accounts are gone for admins too
     if q and q.strip():
         like = f"%{q.strip().lower()}%"
         stmt = stmt.where(
@@ -372,6 +375,68 @@ def moderate(item_id: str, data: s.ModerationActionIn, admin: AdminUser, db: DB)
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Moderation item not found")
     db.commit()
     return s.Ok(message=message)
+
+
+# ----------------------------------------------------------------------- payouts
+
+
+def _payout_out(p: Payout) -> s.AdminPayoutOut:
+    return s.AdminPayoutOut(
+        id=str(p.id),
+        code=f"PO-{p.number}",
+        created_at=p.created_at,
+        jobs=p.jobs,
+        amount=dollars(p.amount_cents),
+        method=p.method,
+        status=p.status,
+        processed_at=p.processed_at,
+        reference=p.reference,
+        technician_name=p.technician.user.name,
+        technician_slug=p.technician.slug,
+        technician_email=p.technician.user.email,
+    )
+
+
+@router.get("/payouts", response_model=list[s.AdminPayoutOut])
+def payouts(_: AdminUser, db: DB, state: Literal["pending", "all"] = "pending", limit: int = Query(default=100, ge=1, le=500)):
+    stmt = select(Payout).order_by(Payout.created_at.desc()).limit(limit)
+    if state == "pending":
+        stmt = stmt.where(Payout.status == PayoutStatus.PENDING)
+    return [_payout_out(p) for p in db.scalars(stmt).unique().all()]
+
+
+@router.post("/payouts/{payout_id}", response_model=s.AdminPayoutOut)
+def decide_payout(payout_id: str, data: s.PayoutDecisionIn, admin: AdminUser, db: DB):
+    """Record that the money was sent (with the transfer reference), or reject the request."""
+    payout = db.get(Payout, parse_uuid(payout_id, "Payout"))
+    if payout is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Payout not found")
+    if payout.status != PayoutStatus.PENDING:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"This payout is already {payout.status.value}")
+    reference = (data.reference or "").strip() or None
+    if data.action == "paid" and reference is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Enter the transfer reference")
+    payout.status = PayoutStatus.PAID if data.action == "paid" else PayoutStatus.REJECTED
+    payout.processed_at = utcnow()
+    payout.reference = reference
+    amount = money_label(payout.amount_cents)
+    if payout.status == PayoutStatus.PAID:
+        title, detail = "Payout sent", f"{amount} was sent to {payout.method}. Reference: {reference}."
+    else:
+        title = "Payout rejected"
+        detail = f"{amount} is back in your available balance." + (f" Reason: {reference}" if reference else "")
+    notify(db, payout.technician.user_id, NotificationKind.PAYOUT, title, detail, "/technician/dashboard?section=earnings")
+    log_activity(
+        db,
+        f"payout.{payout.status.value}",
+        title,
+        f"{admin.name}: PO-{payout.number} ({amount}) for {payout.technician.user.name}.",
+        ActivityTone.GREEN if payout.status == PayoutStatus.PAID else ActivityTone.RED,
+        admin.id,
+    )
+    db.commit()
+    db.refresh(payout)
+    return _payout_out(payout)
 
 
 @router.get("/activity", response_model=list[s.ActivityOut])

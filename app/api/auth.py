@@ -16,7 +16,7 @@ from app.core.enums import (
     UserRole,
     VerificationStatus,
 )
-from app.core.ratelimit import limiter
+from app.core.ratelimit import client_ip, limiter
 from app.core.security import (
     aware,
     create_access_token,
@@ -36,6 +36,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 log = logging.getLogger("koresha.auth")
 
 REFRESH_COOKIE = "koresha_refresh"
+DEMO_EMAIL_DOMAIN = "@demo.koresha"
 CLIENT_HEADER = "x-koresha-client"
 # The phone app can't use the browser's httpOnly cookie: it receives the refresh token in the response
 # body, keeps it in the device's secure storage, and sends it back in this header.
@@ -101,7 +102,7 @@ def _issue(db: DB, request: Request, response: Response, user: User, persistent:
     session = UserSession(
         user_id=user.id,
         user_agent=(request.headers.get("user-agent") or "")[:500] or None,
-        ip_address=request.client.host if request.client else None,
+        ip_address=client_ip(request),
         expires_at=utcnow() + lifetime,
     )
     db.add(session)
@@ -241,6 +242,10 @@ def login(request: Request, response: Response, data: s.LoginIn, db: DB):
     user = db.scalar(select(User).where(User.email == data.email))
     if not verify_password(data.password, user.password_hash if user else None) or user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
+    settings = get_settings()
+    if settings.is_production and not settings.allow_demo_logins and user.email.endswith(DEMO_EMAIL_DOMAIN):
+        # Demo accounts share a password that is printed in the docs and on the demo login page.
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Demo accounts are turned off on this site.")
     apply_main_admin(user)  # the owner is always an active admin
     if user.status != AccountStatus.ACTIVE:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This account is suspended. Contact support for help.")

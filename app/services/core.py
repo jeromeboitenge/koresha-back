@@ -36,6 +36,7 @@ from app.models import (
 )
 from app.services import currency
 from app.services.notify_email import PendingEmail, queue_email
+from app.services.push import PendingPush, queue_push
 
 log = logging.getLogger("koresha.core")
 
@@ -91,6 +92,7 @@ def notify(
     """In-app notification. Pass email=True only for urgent, time-sensitive items: an email copy is
     then sent after commit, if the user's preferences allow (emails are limited, see notify_email)."""
     db.add(Notification(user_id=user_id, kind=kind, title=title[:180], detail=detail[:1000], link=link))
+    queue_push(db, PendingPush(user_id=user_id, kind=kind, title=title[:180], body=detail[:240], link=link))
     if email:
         queue_email(
             db,
@@ -358,6 +360,8 @@ def _request_out(req: RepairRequest, viewer: User, has_review: bool, conversatio
         contact=req.contact if show_contact else None,
         created_at=req.created_at,
         updated_at=req.updated_at,
+        completed_at=req.completed_at,
+        confirmed_at=req.confirmed_at,
         has_review=has_review,
         conversation_id=str(conversation_id) if conversation_id else None,
         updates=[s.RequestUpdateOut(id=str(u.id), text=u.text, created_at=u.created_at) for u in req.updates],

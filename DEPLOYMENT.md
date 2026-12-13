@@ -6,7 +6,7 @@ API, so the browser only ever talks to the Vercel address and the login cookie k
 every browser, including Safari and iPhones.
 
 ```
-Browser ──► https://koreshi.vercel.app ──/api/v1/*──► https://koresha-api.onrender.com ──► Neon
+Browser ──► https://koresha.boitenge.com ──/api/v1/*──► https://koresha-api.onrender.com ──► Neon
 ```
 
 Allow about 30 minutes. You need accounts on Neon, Render and Vercel (sign in with GitHub).
@@ -47,14 +47,19 @@ Anyone who knows them can sign in, so use this database for demos only.
 1. Go to <https://dashboard.render.com> → **New +** → **Blueprint**, connect GitHub and pick the
    `koresha-back` repository. Render reads `render.yaml` and proposes a web service called
    `koresha-api`.
-2. It asks for one value, `DATABASE_URL`: paste the Neon connection string from step 1.
+2. It asks for `DATABASE_URL`: paste the Neon connection string from step 1. It also asks for
+   `PROXY_SECRET`: paste a long random value, e.g. from
+   `python -c "import secrets; print(secrets.token_urlsafe(32))"`, and keep it for step 4.
 3. Click **Apply**. The first build takes a few minutes. When it shows **Live**, open
    `https://koresha-api.onrender.com/health` (use the address Render shows); it should answer
    `{"status":"ok"}`.
 
 Everything else is already set in `render.yaml`: production mode, a generated `SECRET_KEY`,
-`FRONTEND_ORIGINS=https://koreshi.vercel.app`, secure cookies, dev tokens off, and trusting proxy
-headers so rate limits apply per visitor. If the site moves to another address, update
+`FRONTEND_ORIGINS=https://koresha.boitenge.com,https://koreshi.vercel.app` (the first address is
+used for links in emails, so keep the public domain first), secure cookies, dev tokens off, and demo logins off
+(`ALLOW_DEMO_LOGINS=false`: the `@demo.koresha` accounts can't sign in on production; set it to
+`true` only on a temporary demo deployment). Rate limits count each visitor separately because the
+website's proxy passes their address with `PROXY_SECRET`; a caller can't fake it. If the site moves to another address, update
 `FRONTEND_ORIGINS` in `render.yaml` and push.
 
 ## 4. Point the website at the API (Vercel)
@@ -66,16 +71,36 @@ In Vercel → your project → **Settings → Environment Variables**, add these
 | --- | --- |
 | `VITE_API_URL` | `/api/v1` |
 | `API_PROXY_TARGET` | your Render address, e.g. `https://koresha-api.onrender.com` |
-| `VITE_SITE_URL` | `https://koreshi.vercel.app` |
-| `VITE_SHOW_DEMO_ACCOUNTS` | `true` while you are demoing, `false` for a real launch |
+| `PROXY_SECRET` | the same value as `PROXY_SECRET` on Render |
+| `VITE_SITE_URL` | `https://koresha.boitenge.com` (the public address; required for search engines) |
+| `VITE_SHOW_DEMO_ACCOUNTS` | leave unset for a real launch; `true` only on a demo deployment |
 
 Then **Deployments → ⋯ → Redeploy** so the new values are built in.
 
 ## 5. Check it works
 
-1. Open <https://koreshi.vercel.app>: technicians and categories load.
-2. Sign in with a demo account, reload the page: you stay signed in.
+1. Open <https://koresha.boitenge.com>: technicians and categories load.
+2. Sign in, reload the page: you stay signed in.
 3. Open the dashboard and sign out.
+4. Open `/robots.txt` and `/sitemap.xml`: the sitemap lists every technician profile, with your
+   `VITE_SITE_URL` address.
+
+## 5b. Get found on Google and Bing
+
+The site tells search engines what to index: technician profiles and service pages are rendered on
+the server with their own titles, descriptions and structured data (ratings, prices, location);
+dashboards and sign-in pages are marked `noindex`; `/sitemap.xml` lists every public page.
+
+1. Go to <https://search.google.com/search-console>, **Add property** → **URL prefix** → your
+   `VITE_SITE_URL`. Verify with the **HTML tag** method: copy the `content` value, add it to Vercel
+   as `VITE_GOOGLE_SITE_VERIFICATION`, redeploy, then click **Verify**.
+2. In Search Console → **Sitemaps**, submit `sitemap.xml`.
+3. Do the same at <https://www.bing.com/webmasters> (it can import the property from Google).
+4. Check a profile with Google's **Rich Results Test** (<https://search.google.com/test/rich-results>):
+   it should find a *Local business* with its rating and a *Breadcrumb*.
+
+New profiles appear in the sitemap within an hour. Indexing usually takes a few days to a few
+weeks; a custom domain (e.g. `koresha.rw`) and links from other sites help the site rank higher.
 
 ## 6. Technician verification: email codes and photos
 
@@ -152,6 +177,20 @@ free plan sleeps after 15 idle minutes. A free scheduler keeps reminders on time
 3. Save, then use **Test run**: the response should be `{"sent": 0}` (or the number of reminders sent).
    A 404 means the secret doesn't match.
 
+## 8b. Getting technicians paid
+
+Koresha doesn't move money by itself yet; an administrator sends each payout by mobile money or bank
+transfer and records it.
+
+1. When a technician marks a repair complete, the customer is asked to confirm it. The amount
+   (minus the platform fee, `PLATFORM_FEE_PERCENT`) becomes withdrawable once they confirm, or
+   automatically after `AUTO_CONFIRM_DAYS` (3 by default) if they don't respond.
+2. The technician adds a payout account (MTN MoMo, Airtel Money or bank) under **Earnings** and
+   requests a withdrawal (at least RWF 1,000). Administrators get a notification.
+3. In the admin dashboard → **Payouts**, send the money, then **Mark sent** with the transaction
+   ID (or **Reject** with a reason, which returns the amount to the technician's balance). The
+   technician is notified either way.
+
 ## 9. Production readiness
 
 ### Remove the demo data before real customers arrive
@@ -165,7 +204,7 @@ DATABASE_URL='your-neon-connection-string' .venv/bin/python -m app.cleanup_demo 
 
 The dry run lists what would be deleted and changes nothing. `--apply` asks you to type `DELETE`,
 then removes every `@demo.koresha` account and everything belonging to it in one transaction. Real
-accounts and the repair categories are kept. Afterwards set `VITE_SHOW_DEMO_ACCOUNTS=false` in Vercel.
+accounts and the repair categories are kept. Afterwards remove `VITE_SHOW_DEMO_ACCOUNTS` in Vercel.
 
 ### Automatic checks
 Every push and pull request runs `.github/workflows/ci.yml`: lint, the test suite, and all database
@@ -205,7 +244,7 @@ Restore into a new Neon branch first and check it, rather than straight over the
 The cron-job.org job from step 8 already calls the API every 15 minutes, which also keeps the free
 Render service awake. For an alert when the site is down, add a free monitor at
 <https://uptimerobot.com> for `https://koresha-api.onrender.com/health` and
-`https://koreshi.vercel.app`, with email alerts.
+`https://koresha.boitenge.com`, with email alerts.
 
 ### Hosting plan
 Render's free service sleeps when idle and is restarted at times. Before launch, upgrade
@@ -223,7 +262,7 @@ starts, and the reminder loop runs continuously.
 - **Starting fresh for real users.** Create a new Neon database, run only
   `alembic upgrade head` (skip the seed), then create your administrator with
   `.venv/bin/python -m app.create_admin you@example.com "Your Name"` (it asks for a password),
-  and set `VITE_SHOW_DEMO_ACCOUNTS=false`.
+  and leave `VITE_SHOW_DEMO_ACCOUNTS` unset.
 - **Later, with your own domain** (for example `koresha.com`): you can keep this setup, or serve the
   API at `api.koresha.com` and the site at `koresha.com`; then set `VITE_API_URL` to the API's
   full address and add the site to `FRONTEND_ORIGINS`.

@@ -29,6 +29,7 @@ from app.models import (
     Notification,
     PasswordResetToken,
     Payout,
+    PushToken,
     RefreshToken,
     RepairRequest,
     Report,
@@ -149,6 +150,7 @@ def apply_plan(db: Session, plan: Plan) -> None:
     db.execute(delete(ActivityEvent).where(_demo_activity(plan)))
     db.execute(delete(EmailVerificationCode).where(EmailVerificationCode.user_id.in_(users)))
     db.execute(delete(PasswordResetToken).where(PasswordResetToken.user_id.in_(users)))
+    db.execute(delete(PushToken).where(PushToken.user_id.in_(users)))
     sessions = select(UserSession.id).where(UserSession.user_id.in_(users))
     db.execute(delete(RefreshToken).where(RefreshToken.session_id.in_(sessions)))
     db.execute(delete(UserSession).where(UserSession.user_id.in_(users)))

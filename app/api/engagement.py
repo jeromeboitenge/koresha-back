@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from sqlalchemy import func, or_, select, update
 
 from app import schemas as s
@@ -17,6 +17,7 @@ from app.core.enums import (
     ReviewStatus,
     UserRole,
 )
+from app.core.ratelimit import limiter
 from app.core.security import aware, utcnow
 from app.models import (
     Appointment,
@@ -76,7 +77,7 @@ def _check_slot(db: DB, req: RepairRequest, starts_at, duration: int, exclude=No
             RepairRequest.technician_id == req.technician_id,
             Appointment.status == AppointmentStatus.SCHEDULED,
             Appointment.starts_at < end,
-            Appointment.starts_at > aware(starts_at) - timedelta(hours=12),
+            Appointment.starts_at > aware(starts_at) - timedelta(minutes=s.MAX_APPOINTMENT_MINUTES),
         )
     )
     for other in db.scalars(stmt).unique():
@@ -196,12 +197,36 @@ def _conversation_for(db: DB, conversation_id: str, user: User) -> Conversation:
     return conv
 
 
-def _conversation_out(db: DB, conv: Conversation, user: User) -> s.ConversationOut:
-    other = conv.technician_user if user.id == conv.customer_id else conv.customer
-    unread = db.scalar(
-        select(func.count(Message.id)).where(Message.conversation_id == conv.id, Message.sender_id != user.id, Message.read_at.is_(None))
+def _conversation_summaries(db: DB, convs: list[Conversation], user: User) -> list[s.ConversationOut]:
+    """Unread counts and last messages for many conversations in two queries, not two per row."""
+    ids = [c.id for c in convs]
+    if not ids:
+        return []
+    unread = dict(
+        db.execute(
+            select(Message.conversation_id, func.count(Message.id))
+            .where(Message.conversation_id.in_(ids), Message.sender_id != user.id, Message.read_at.is_(None))
+            .group_by(Message.conversation_id)
+        ).all()
     )
-    last = db.scalar(select(Message.body).where(Message.conversation_id == conv.id).order_by(Message.created_at.desc()).limit(1))
+    latest = (
+        select(Message.conversation_id, func.max(Message.created_at).label("at"))
+        .where(Message.conversation_id.in_(ids))
+        .group_by(Message.conversation_id)
+        .subquery()
+    )
+    last = dict(
+        db.execute(
+            select(Message.conversation_id, Message.body).join(
+                latest, (Message.conversation_id == latest.c.conversation_id) & (Message.created_at == latest.c.at)
+            )
+        ).all()
+    )
+    return [_conversation_out(c, user, unread.get(c.id, 0), last.get(c.id)) for c in convs]
+
+
+def _conversation_out(conv: Conversation, user: User, unread: int, last: str | None) -> s.ConversationOut:
+    other = conv.technician_user if user.id == conv.customer_id else conv.customer
     subtitle = (
         f"{conv.request.device} · {conv.request.code}"
         if conv.request
@@ -233,11 +258,12 @@ def list_conversations(user: CurrentUser, db: DB):
         .unique()
         .all()
     )
-    return [_conversation_out(db, c, user) for c in rows]
+    return _conversation_summaries(db, list(rows), user)
 
 
 @router.post("/conversations", response_model=s.ConversationOut)
-def start_conversation(data: s.ConversationStartIn, user: VerifiedUser, db: DB):
+@limiter.limit("30/hour")
+def start_conversation(request: Request, data: s.ConversationStartIn, user: VerifiedUser, db: DB):
     if data.request_id:
         req = load_request(db, data.request_id, user)
         if user.role == UserRole.ADMIN:
@@ -259,7 +285,7 @@ def start_conversation(data: s.ConversationStartIn, user: VerifiedUser, db: DB):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Provide a request or technician to message")
     db.commit()
     db.refresh(conv)
-    return _conversation_out(db, conv, user)
+    return _conversation_summaries(db, [conv], user)[0]
 
 
 @router.get("/conversations/{conversation_id}/messages", response_model=list[s.MessageOut])
@@ -279,7 +305,8 @@ def list_messages(conversation_id: str, user: CurrentUser, db: DB, limit: int = 
 
 
 @router.post("/conversations/{conversation_id}/messages", response_model=s.MessageOut, status_code=status.HTTP_201_CREATED)
-def send_message(conversation_id: str, data: s.MessageCreateIn, user: VerifiedUser, db: DB):
+@limiter.limit("60/minute")
+def send_message(request: Request, conversation_id: str, data: s.MessageCreateIn, user: VerifiedUser, db: DB):
     conv = _conversation_for(db, conversation_id, user)
     body = data.body.strip()
     if not body:
@@ -288,14 +315,16 @@ def send_message(conversation_id: str, data: s.MessageCreateIn, user: VerifiedUs
     db.add(msg)
     conv.last_message_at = utcnow()
     recipient = conv.technician_user_id if user.id == conv.customer_id else conv.customer_id
-    # Collapse chat notifications: only notify if the recipient has no unread message notification from this thread.
-    link = ("/technician/dashboard" if recipient == conv.technician_user_id else "/customer/dashboard") + "?section=messages"
+    # Collapse chat notifications: only notify if the recipient has no unread message notification
+    # from this conversation (the link names the conversation, so two senders never merge).
+    dashboard = "/technician/dashboard" if recipient == conv.technician_user_id else "/customer/dashboard"
+    link = f"{dashboard}?section=messages&conversation={conv.id}"
     existing = db.scalar(
         select(Notification.id).where(
             Notification.user_id == recipient,
             Notification.kind == NotificationKind.MESSAGE,
             Notification.read_at.is_(None),
-            Notification.title == f"New message from {user.first_name}",
+            Notification.link == link,
         )
     )
     if existing is None:
@@ -434,7 +463,8 @@ def flag_review(review_id: str, data: s.FlagIn, user: CurrentUser, db: DB):
 
 
 @router.post("/reports", response_model=s.Ok, status_code=status.HTTP_201_CREATED)
-def create_report(data: s.ReportIn, user: CurrentUser, db: DB):
+@limiter.limit("10/hour")
+def create_report(request: Request, data: s.ReportIn, user: VerifiedUser, db: DB):
     request_id = None
     if data.request_id:
         request_id = load_request(db, data.request_id, user).id

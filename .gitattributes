@@ -1,0 +1,6 @@
+# Keep LF line endings on every platform (Prettier and the linters expect LF; Windows checkouts
+# with core.autocrlf would otherwise get CRLF and fail lint on every line).
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
