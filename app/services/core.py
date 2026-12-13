@@ -360,6 +360,8 @@ def _request_out(req: RepairRequest, viewer: User, has_review: bool, conversatio
         contact=req.contact if show_contact else None,
         created_at=req.created_at,
         updated_at=req.updated_at,
+        completed_at=req.completed_at,
+        confirmed_at=req.confirmed_at,
         has_review=has_review,
         conversation_id=str(conversation_id) if conversation_id else None,
         updates=[s.RequestUpdateOut(id=str(u.id), text=u.text, created_at=u.created_at) for u in req.updates],
