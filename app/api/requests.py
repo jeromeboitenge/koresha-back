@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from sqlalchemy import select
 
 from app import schemas as s
@@ -11,6 +11,7 @@ from app.core.enums import (
     RequestStatus,
     UserRole,
 )
+from app.core.ratelimit import limiter
 from app.core.security import aware, utcnow
 from app.models import (
     Conversation,
@@ -77,7 +78,8 @@ def ensure_conversation(db: DB, req: RepairRequest) -> Conversation:
 
 
 @router.post("", response_model=s.RequestOut, status_code=status.HTTP_201_CREATED)
-def create_request(data: s.RequestCreateIn, user: VerifiedCustomer, db: DB):
+@limiter.limit("20/hour")
+def create_request(request: Request, data: s.RequestCreateIn, user: VerifiedCustomer, db: DB):
     tech = db.scalar(select(TechnicianProfile).where(TechnicianProfile.slug == data.technician_id))
     if tech is None or tech.verification_status not in LISTED_STATUSES or tech.user.status != AccountStatus.ACTIVE:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
@@ -245,9 +247,9 @@ def change_status(request_id: str, data: s.RequestStatusIn, user: CurrentUser, d
                 db,
                 req.customer_id,
                 NotificationKind.REVIEW,
-                "Leave a review",
-                f"How did {req.technician.user.first_name} do with your {req.device}?",
-                "/customer/dashboard?section=reviews",
+                "Confirm your repair",
+                f"Check your {req.device}, confirm the repair, then tell others how {req.technician.user.first_name} did.",
+                "/customer/dashboard?section=requests",
             )
     if data.status in (RequestStatus.COMPLETED, RequestStatus.CANCELLED):
         tone = ActivityTone.GREEN if data.status == RequestStatus.COMPLETED else ActivityTone.RED
@@ -288,6 +290,30 @@ def post_progress(request_id: str, data: s.RequestProgressIn, user: CurrentUser,
     )
     db.commit()
     db.refresh(req)
+    return request_out(db, req, user)
+
+
+@router.post("/{request_id}/confirm", response_model=s.RequestOut)
+def confirm_completion(request_id: str, user: VerifiedCustomer, db: DB):
+    """The customer confirms the repair is done. Only confirmed jobs reach the technician's balance."""
+    req = load_request(db, request_id, user)
+    if req.customer_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
+    if req.status != RequestStatus.COMPLETED:
+        raise HTTPException(status.HTTP_409_CONFLICT, "You can confirm a repair once the technician marks it complete")
+    if req.confirmed_at is None:
+        req.confirmed_at = utcnow()
+        db.add(RequestUpdate(request_id=req.id, author_id=user.id, text="You confirmed the repair is complete."))
+        notify(
+            db,
+            req.technician.user_id,
+            NotificationKind.REQUEST,
+            f"{user.first_name} confirmed {req.code}",
+            f"{req.device} · {req.service_name}. The amount is now in your available balance.",
+            "/technician/dashboard?section=earnings",
+        )
+        db.commit()
+        db.refresh(req)
     return request_out(db, req, user)
 
 
