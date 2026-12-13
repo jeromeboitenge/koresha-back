@@ -22,6 +22,10 @@ services:
       # for links in emails, so keep the public domain first.
       - key: FRONTEND_ORIGINS
         value: https://koresha.boitenge.com,https://koreshi.vercel.app
+      # The platform owner: this account is always an active administrator once its email is
+      # verified (sign up or reset the password with it once). Technician accounts are never promoted.
+      - key: MAIN_ADMIN_EMAIL
+        value: jeromeboitenge@gmail.com
       - key: COOKIE_SECURE
         value: "true"
       # The frontend proxies /api/v1 through its own domain, so the cookie stays first-party.
