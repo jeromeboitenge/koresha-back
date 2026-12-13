@@ -10,8 +10,17 @@ from app.core.config import get_settings
 from app.core.deps import DB, CurrentTechnician, parse_uuid
 from app.core.enums import NotificationKind, PayoutStatus, RequestStatus
 from app.core.security import aware, utcnow
-from app.models import Payout, RepairRequest, TechnicianProfile, TechnicianService
-from app.services.core import announce_if_onboarded, cents, dollars, money_label, notify, technician_detail, with_unique_number
+from app.models import Payout, RepairRequest, ServiceCategory, TechnicianProfile, TechnicianService
+from app.services.core import (
+    announce_if_onboarded,
+    cents,
+    dollars,
+    money_label,
+    notify,
+    notify_admins,
+    technician_detail,
+    with_unique_number,
+)
 from app.services.media import MediaUploadError, parse_photo, store_profile_photo
 
 router = APIRouter(prefix="/technician/me", tags=["technician workspace"])
@@ -72,6 +81,8 @@ def save_location(data: s.LocationIn, tech: CurrentTechnician, db: DB):
 @router.patch("", response_model=s.TechnicianSelfOut)
 def update_me(data: s.TechnicianSelfUpdateIn, tech: CurrentTechnician, db: DB):
     fields = data.model_dump(exclude_unset=True)
+    if fields.get("categories") is not None:
+        _check_categories(db, fields["categories"])
     mapping = {"categories": "category_slugs"}
     for key, value in fields.items():
         if key in ("skills", "languages", "categories") and value is not None:
@@ -86,12 +97,31 @@ def update_me(data: s.TechnicianSelfUpdateIn, tech: CurrentTechnician, db: DB):
     return _self_out(db, tech)
 
 
+def _check_categories(db: DB, slugs: list[str]) -> None:
+    wanted = {slug.strip() for slug in slugs if slug and slug.strip()}
+    known = set(db.scalars(select(ServiceCategory.slug).where(ServiceCategory.slug.in_(wanted)))) if wanted else set()
+    unknown = sorted(wanted - known)
+    if unknown:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Unknown service categories: {', '.join(unknown)}")
+
+
+@router.put("/payout-method", response_model=s.TechnicianSelfOut)
+def set_payout_method(data: s.PayoutMethodIn, tech: CurrentTechnician, db: DB):
+    """Where withdrawals are sent, e.g. "MTN MoMo · 0788 123 456"."""
+    tech.payout_method = data.label.strip()
+    db.commit()
+    db.refresh(tech)
+    return _self_out(db, tech)
+
+
 def _next_sort(db: DB, tech: TechnicianProfile) -> int:
     return (db.scalar(select(func.max(TechnicianService.sort_order)).where(TechnicianService.technician_id == tech.id)) or 0) + 1
 
 
 @router.post("/services", response_model=s.TechnicianSelfOut, status_code=status.HTTP_201_CREATED)
 def add_service(data: s.ServiceIn, tech: CurrentTechnician, db: DB):
+    if data.category is not None:
+        _check_categories(db, [data.category])
     if len(tech.services) >= 30:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "You can list up to 30 services")
     db.add(
@@ -119,6 +149,8 @@ def _own_service(db: DB, tech: TechnicianProfile, service_id: str) -> Technician
 @router.put("/services/{service_id}", response_model=s.TechnicianSelfOut)
 def update_service(service_id: str, data: s.ServiceIn, tech: CurrentTechnician, db: DB):
     service = _own_service(db, tech, service_id)
+    if data.category is not None:
+        _check_categories(db, [data.category])
     service.name, service.price_cents, service.duration = data.name, cents(data.price), data.duration.strip()
     service.price_note = None
     if data.category is not None:
@@ -151,14 +183,20 @@ def _month_start(dt, months_back: int = 0):
     return dt.replace(year=year, month=month, day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
+def is_settled(completed_at, confirmed_at, now) -> bool:
+    """A completed job is payable once the customer confirms it, or after the auto-confirm period."""
+    return confirmed_at is not None or aware(completed_at) <= now - timedelta(days=get_settings().auto_confirm_days)
+
+
 def _earnings(db: DB, tech: TechnicianProfile) -> s.EarningsOut:
     completed = db.execute(
-        select(RepairRequest.completed_at, RepairRequest.estimate_cents).where(
+        select(RepairRequest.completed_at, RepairRequest.confirmed_at, RepairRequest.estimate_cents).where(
             RepairRequest.technician_id == tech.id, RepairRequest.status == RequestStatus.COMPLETED, RepairRequest.completed_at.is_not(None)
         )
     ).all()
-    jobs = [(aware(at), _net(amount)) for at, amount in completed]
     now = utcnow()
+    jobs = [(aware(at), _net(amount)) for at, _, amount in completed]
+    settled = sum(_net(amount) for at, confirmed, amount in completed if is_settled(at, confirmed, now))
 
     monthly = []
     for back in range(5, -1, -1):
@@ -175,12 +213,15 @@ def _earnings(db: DB, tech: TechnicianProfile) -> s.EarningsOut:
 
     payouts = db.scalars(select(Payout).where(Payout.technician_id == tech.id).order_by(Payout.created_at.desc())).all()
     lifetime = sum(a for _, a in jobs)
-    paid_out = sum(p.amount_cents for p in payouts)
+    # Rejected payouts give their amount back to the balance.
+    paid_out = sum(p.amount_cents for p in payouts if p.status != PayoutStatus.REJECTED)
     pending = sum(p.amount_cents for p in payouts if p.status == PayoutStatus.PENDING)
     this_month = [a for at, a in jobs if at >= _month_start(now)]
     last_month = [a for at, a in jobs if _month_start(now, 1) <= at < _month_start(now)]
     return s.EarningsOut(
-        available_balance=dollars(max(lifetime - paid_out, 0)),
+        available_balance=dollars(max(settled - paid_out, 0)),
+        awaiting_confirmation=dollars(lifetime - settled),
+        auto_confirm_days=get_settings().auto_confirm_days,
         pending_payouts=dollars(pending),
         lifetime_earnings=dollars(lifetime),
         this_month=dollars(sum(this_month)),
@@ -199,6 +240,8 @@ def _earnings(db: DB, tech: TechnicianProfile) -> s.EarningsOut:
                 amount=dollars(p.amount_cents),
                 method=p.method,
                 status=p.status,
+                processed_at=p.processed_at,
+                reference=p.reference,
             )
             for p in payouts
         ],
@@ -248,8 +291,15 @@ def withdraw(data: s.WithdrawIn, tech: CurrentTechnician, db: DB):
         tech.user_id,
         NotificationKind.PAYOUT,
         "Payout initiated",
-        f"{money_label(cents(data.amount))} is on its way to {tech.payout_method}.",
+        f"{money_label(cents(data.amount))} to {tech.payout_method}. An administrator will send it shortly.",
         "/technician/dashboard?section=earnings",
+    )
+    notify_admins(
+        db,
+        NotificationKind.PAYOUT,
+        "Payout requested",
+        f"{tech.user.name} asked for {money_label(cents(data.amount))} to {tech.payout_method}.",
+        "/admin/dashboard?section=payouts",
     )
     db.commit()
     return _earnings(db, tech)
