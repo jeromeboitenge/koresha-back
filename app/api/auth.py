@@ -244,7 +244,7 @@ def login(request: Request, response: Response, data: s.LoginIn, db: DB):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
     settings = get_settings()
     if settings.is_production and not settings.allow_demo_logins and user.email.endswith(DEMO_EMAIL_DOMAIN):
-        # Demo accounts share a password that is printed in the docs and on the demo login page.
+        # Demo accounts share a password that is printed in the docs (app.seed).
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Demo accounts are turned off on this site.")
     apply_main_admin(user)  # the owner is always an active admin
     if user.status != AccountStatus.ACTIVE:
