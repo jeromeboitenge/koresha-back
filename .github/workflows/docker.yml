@@ -4,7 +4,7 @@
 # Needs two repository secrets (Settings → Secrets and variables → Actions):
 #   DOCKERHUB_USERNAME  your Docker Hub user name
 #   DOCKERHUB_TOKEN     a Docker Hub personal access token with Read & Write access
-# Optional repository variable DOCKERHUB_REPOSITORY (default: koresha-api).
+# Optional repository variable DOCKERHUB_REPOSITORY (default: koresha, i.e. boitenge/koresha).
 #
 # Tags pushed:
 #   latest          every commit on main, once the CI workflow has passed
@@ -53,7 +53,7 @@ jobs:
       - name: Work out the image tags
         id: tags
         env:
-          IMAGE: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/${{ vars.DOCKERHUB_REPOSITORY || 'koresha-api' }}
+          IMAGE: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/${{ vars.DOCKERHUB_REPOSITORY || 'koresha' }}
           SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           tags="$IMAGE:sha-${SHA:0:7}"
