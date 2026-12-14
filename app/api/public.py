@@ -13,6 +13,7 @@ from app.core.security import aware
 from app.models import RepairRequest, ServiceCategory, TechnicianProfile, User
 from app.services.core import category_out, technician_card, technician_detail
 from app.services.geo import distance_km
+from app.services.samples import sample_email_clause, samples_are_live
 
 router = APIRouter(tags=["marketplace"])
 
@@ -35,9 +36,15 @@ def _listed():
     )
 
 
+def _counted():
+    """Technicians behind the public numbers: sample profiles don't count on the live site."""
+    stmt = _listed()
+    return stmt if samples_are_live() else stmt.where(~sample_email_clause())
+
+
 def _category_stats(db: DB) -> dict[str, tuple[int, float]]:
     stats: dict[str, list[float]] = {}
-    for tech in db.scalars(_listed()).all():
+    for tech in db.scalars(_counted()).all():
         for slug in tech.category_slugs or []:
             stats.setdefault(slug, []).append(float(tech.rating_average or 0))
     return {k: (len(v), sum(v) / len(v) if v else 0.0) for k, v in stats.items()}
@@ -77,7 +84,7 @@ def list_technicians(
     if min_rating > 0:
         stmt = stmt.where(TechnicianProfile.rating_average >= min_rating)
     if verified_only:
-        stmt = stmt.where(TechnicianProfile.verification_status == VerificationStatus.VERIFIED)
+        stmt = stmt.where(TechnicianProfile.verification_status == VerificationStatus.VERIFIED, ~sample_email_clause())
     if available_today:
         stmt = stmt.where(TechnicianProfile.available_today.is_(True))
     if location and location.strip().lower() not in ("", "all locations"):
@@ -122,6 +129,7 @@ def list_technicians(
             key=lambda c: (2 if c.verified else 0) + (1 if c.available_today else 0) + c.rating + math.log10(c.review_count + 1) / 2,
             reverse=True,
         )
+    cards.sort(key=lambda c: c.sample)  # stable: real technicians first, each group in the chosen order
     return s.Page(items=cards[offset : offset + limit], total=len(cards), limit=limit, offset=offset)
 
 
@@ -135,7 +143,7 @@ def get_technician(slug: str, db: DB):
 
 @router.get("/stats", response_model=s.PlatformStatsOut)
 def platform_stats(db: DB):
-    verified = db.scalars(_listed().where(TechnicianProfile.verification_status == VerificationStatus.VERIFIED)).all()
+    verified = db.scalars(_counted().where(TechnicianProfile.verification_status == VerificationStatus.VERIFIED)).all()
     completed = db.scalar(select(func.count(RepairRequest.id)).where(RepairRequest.status == RequestStatus.COMPLETED)) or 0
     lifetime_jobs = sum(t.completed_jobs for t in verified)
     reviews = sum(t.review_count for t in verified)
