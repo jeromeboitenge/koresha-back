@@ -241,6 +241,10 @@ class TechnicianCardOut(Schema):
     service_modes: list[ServiceMode]
     # Straight-line distance from the visitor, when they shared their location.
     distance_km: float | None = None
+    # An example profile (see app.services.samples): labelled on the site.
+    sample: bool = False
+    # False for samples on the live site: they can't be booked or messaged.
+    bookable: bool = True
 
 
 class TechnicianDetailOut(TechnicianCardOut):
