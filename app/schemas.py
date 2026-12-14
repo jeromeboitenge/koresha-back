@@ -596,6 +596,33 @@ class AdminUserOut(Schema):
     technician_slug: str | None
 
 
+class AdminCreateUserIn(Schema):
+    """An administrator adds someone. Technicians also need a city, phone and at least one specialty."""
+
+    full_name: Text160
+    email: Email
+    role: UserRole
+    phone: str | None = Field(default=None, max_length=32)
+    city: str | None = Field(default=None, max_length=100)
+    specialties: list[str] = Field(default_factory=list, max_length=12)
+    experience_years: int | None = Field(default=None, ge=0, le=60)
+
+
+class TemporaryPasswordOut(Schema):
+    """Shown to the administrator once, to pass on; the person changes it after signing in."""
+
+    user: AdminUserOut
+    temporary_password: str
+
+
+class SupportViewOut(Schema):
+    """A short, read-only access token for seeing the app exactly as this user sees it."""
+
+    user: UserOut
+    access_token: str
+    expires_in: int
+
+
 class AccountStatusIn(Schema):
     status: AccountStatus
     reason: str = Field(min_length=3, max_length=1000)
