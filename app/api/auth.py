@@ -1,5 +1,4 @@
 import logging
-import re
 import uuid
 from datetime import timedelta
 
@@ -8,13 +7,12 @@ from sqlalchemy import select, update
 
 from app import schemas as s
 from app.core.config import get_settings
-from app.core.deps import DB, CurrentUser, parse_uuid
+from app.core.deps import DB, CurrentUser, parse_uuid, support_viewer
 from app.core.enums import (
     AccountStatus,
     ActivityTone,
     NotificationKind,
     UserRole,
-    VerificationStatus,
 )
 from app.core.ratelimit import client_ip, limiter
 from app.core.security import (
@@ -27,7 +25,8 @@ from app.core.security import (
     utcnow,
     verify_password,
 )
-from app.models import CodePurpose, RefreshToken, TechnicianProfile, User, UserSession
+from app.models import CodePurpose, RefreshToken, User, UserSession
+from app.services.accounts import DEFAULT_PREFERENCES, SUPPORT_VIEW_AGENT, create_technician_profile, split_name
 from app.services.core import announce_if_onboarded, apply_main_admin, log_activity, notify_admins, user_out
 from app.services.email import EmailDeliveryError
 from app.services.verification import CodeCooldown, consume_code, issue_code, verify_code
@@ -119,20 +118,12 @@ def _issue(db: DB, request: Request, response: Response, user: User, persistent:
     )
 
 
-def _unique_slug(db: DB, name: str) -> str:
-    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "technician"
-    slug, n = base, 2
-    while db.scalar(select(TechnicianProfile.id).where(TechnicianProfile.slug == slug)):
-        slug, n = f"{base}-{n}", n + 1
-    return slug
-
-
 @router.post("/register", response_model=s.AuthOut, status_code=status.HTTP_201_CREATED)
 @limiter.limit("10/hour")
 def register(request: Request, response: Response, data: s.RegisterIn, db: DB):
     if db.scalar(select(User.id).where(User.email == data.email)):
         raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
-    first, _, last = data.full_name.partition(" ")
+    first, last = split_name(data.full_name)
     is_tech = data.role == "technician"
     if is_tech:
         missing = [f for f, v in (("city", data.city), ("phone", data.phone), ("specialties", data.specialties)) if not v]
@@ -141,34 +132,17 @@ def register(request: Request, response: Response, data: s.RegisterIn, db: DB):
     user = User(
         email=data.email,
         password_hash=hash_password(data.password),
-        first_name=first.strip(),
-        last_name=last.strip(),
+        first_name=first,
+        last_name=last,
         phone=data.phone,
         city=data.city,
         role=UserRole.TECHNICIAN if is_tech else UserRole.CUSTOMER,
-        preferences={"requestUpdates": True, "messages": True, "reminders": True, "marketing": False},
+        preferences=dict(DEFAULT_PREFERENCES),
     )
     db.add(user)
     db.flush()
     if is_tech:
-        profile = TechnicianProfile(
-            user_id=user.id,
-            slug=_unique_slug(db, data.full_name),
-            bio=data.bio or "",
-            years_experience=data.experience_years or 0,
-            category_slugs=data.specialties,
-            service_modes=["In-shop"],
-            languages=["English"],
-            verification_status=VerificationStatus.PENDING,
-            verification_submitted_at=utcnow(),
-            verification_note=data.bio,
-            verification_checks=[
-                {"label": "Identity match", "passed": False},
-                {"label": "Background check", "passed": False},
-                {"label": "Certification verified", "passed": False},
-            ],
-        )
-        db.add(profile)
+        create_technician_profile(db, user, data.full_name, data.specialties, data.experience_years or 0, data.bio)
         log_activity(
             db,
             "verification.requested",
@@ -384,6 +358,8 @@ def change_password(request: Request, data: s.ChangePasswordIn, user: CurrentUse
 def _device_label(agent: str | None) -> str:
     if not agent:
         return "Unknown device"
+    if agent.startswith(SUPPORT_VIEW_AGENT):
+        return agent
     agent_l = agent.lower()
     browser = next(
         (b for k, b in (("edg", "Edge"), ("chrome", "Chrome"), ("firefox", "Firefox"), ("safari", "Safari")) if k in agent_l), "Browser"
@@ -397,6 +373,18 @@ def _device_label(agent: str | None) -> str:
         "",
     )
     return f"{browser} on {os}" if os else browser
+
+
+@router.post("/support-view/end", response_model=s.Ok)
+def end_support_view(request: Request, user: CurrentUser, db: DB):
+    """Close an administrator's read-only view of this account (the only change a support view may make)."""
+    if support_viewer(request) is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This is not a support view")
+    session = db.get(UserSession, request.state.session_id)
+    if session is not None and session.revoked_at is None:
+        session.revoked_at = utcnow()
+        db.commit()
+    return s.Ok(message="Support view closed")
 
 
 @router.get("/sessions", response_model=list[s.SessionOut])
