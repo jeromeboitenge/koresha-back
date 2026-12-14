@@ -10,7 +10,8 @@ from app.core.config import get_settings
 from app.core.deps import DB, CurrentTechnician, parse_uuid
 from app.core.enums import NotificationKind, PayoutStatus, RequestStatus
 from app.core.security import aware, utcnow
-from app.models import Payout, RepairRequest, ServiceCategory, TechnicianProfile, TechnicianService
+from app.models import Payout, RepairRequest, TechnicianProfile, TechnicianService
+from app.services.accounts import check_categories
 from app.services.core import (
     announce_if_onboarded,
     cents,
@@ -82,7 +83,7 @@ def save_location(data: s.LocationIn, tech: CurrentTechnician, db: DB):
 def update_me(data: s.TechnicianSelfUpdateIn, tech: CurrentTechnician, db: DB):
     fields = data.model_dump(exclude_unset=True)
     if fields.get("categories") is not None:
-        _check_categories(db, fields["categories"])
+        check_categories(db, fields["categories"])
     mapping = {"categories": "category_slugs"}
     for key, value in fields.items():
         if key in ("skills", "languages", "categories") and value is not None:
@@ -95,14 +96,6 @@ def update_me(data: s.TechnicianSelfUpdateIn, tech: CurrentTechnician, db: DB):
     db.commit()
     db.refresh(tech)
     return _self_out(db, tech)
-
-
-def _check_categories(db: DB, slugs: list[str]) -> None:
-    wanted = {slug.strip() for slug in slugs if slug and slug.strip()}
-    known = set(db.scalars(select(ServiceCategory.slug).where(ServiceCategory.slug.in_(wanted)))) if wanted else set()
-    unknown = sorted(wanted - known)
-    if unknown:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Unknown service categories: {', '.join(unknown)}")
 
 
 @router.put("/payout-method", response_model=s.TechnicianSelfOut)
@@ -121,7 +114,7 @@ def _next_sort(db: DB, tech: TechnicianProfile) -> int:
 @router.post("/services", response_model=s.TechnicianSelfOut, status_code=status.HTTP_201_CREATED)
 def add_service(data: s.ServiceIn, tech: CurrentTechnician, db: DB):
     if data.category is not None:
-        _check_categories(db, [data.category])
+        check_categories(db, [data.category])
     if len(tech.services) >= 30:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "You can list up to 30 services")
     db.add(
@@ -150,7 +143,7 @@ def _own_service(db: DB, tech: TechnicianProfile, service_id: str) -> Technician
 def update_service(service_id: str, data: s.ServiceIn, tech: CurrentTechnician, db: DB):
     service = _own_service(db, tech, service_id)
     if data.category is not None:
-        _check_categories(db, [data.category])
+        check_categories(db, [data.category])
     service.name, service.price_cents, service.duration = data.name, cents(data.price), data.duration.strip()
     service.price_note = None
     if data.category is not None:
