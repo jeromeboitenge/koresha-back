@@ -151,6 +151,17 @@ deploy and every sign-in, as long as it has proved the email is its own:
 Signing up with the owner's email alone never grants admin rights, so nobody can claim it first.
 A technician account with that email is never converted; use a separate email for technician work.
 
+**What administrators can do** (admin dashboard):
+- **User management → Add person**: create a customer, technician or administrator. You get a
+  temporary password once, to pass on privately; they change it under Settings → Security.
+  Technicians you add still finish their profile and appear under **Verifications**.
+- **Support**: find anyone and press **See their account** to see Koresha exactly as they do:
+  their dashboard, requests, messages and settings. It is read-only (nothing can be changed or sent
+  in their name), lasts 30 minutes (`SUPPORT_VIEW_MINUTES`), is written to the activity log, and
+  shows as "Koresha support" in their signed-in devices. **Back to admin** returns to your account.
+  **Reset password** signs them out everywhere and gives a new temporary password.
+- Other administrators' accounts can't be opened or reset from the dashboard.
+
 ## 8. Emails and appointment reminders
 
 Brevo's free plan sends 300 emails a day, so Koresha only emails what can't wait:
