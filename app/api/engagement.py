@@ -40,6 +40,7 @@ from app.services.core import (
     technician_card,
 )
 from app.services.reminders import appointment_details, format_when, is_urgent
+from app.services.samples import ensure_bookable
 
 router = APIRouter(tags=["engagement"])
 
@@ -273,6 +274,7 @@ def start_conversation(request: Request, data: s.ConversationStartIn, user: Veri
         tech = db.scalar(select(TechnicianProfile).where(TechnicianProfile.slug == data.technician_id))
         if tech is None or tech.verification_status not in LISTED_STATUSES:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
+        ensure_bookable(tech.user)
         conv = db.scalar(
             select(Conversation).where(
                 Conversation.customer_id == user.id, Conversation.technician_user_id == tech.user_id, Conversation.request_id.is_(None)
