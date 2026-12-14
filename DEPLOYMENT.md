@@ -225,6 +225,18 @@ then removes every `@demo.koresha` account and everything belonging to it in one
 accounts and the repair categories are kept. Both ways do the same thing and record it in the
 admin activity log.
 
+### Sample technicians while the marketplace is new
+So the site doesn't look empty before real technicians join, add six **sample technicians**: admin
+dashboard → **Demo data** → **Add sample technicians** (or `python -m app.seed --samples` on the
+server; with Docker, `docker compose -f docker-compose.prod.yml exec api python -m app.seed --samples`).
+It only adds rows and never changes existing data, so it is safe on the live site.
+
+On the live site they are honest about what they are: each card and profile says **Sample profile**,
+customers can't book or message them, they show no verified badge, completed jobs, reviews, phone or
+map pin, they are listed after every real technician, Google doesn't index them, and the homepage
+and category numbers leave them out. Remove them with the demo data (above) once enough real
+technicians have joined.
+
 ### Automatic checks
 Every push and pull request runs `.github/workflows/ci.yml`: lint, the test suite, and all database
 migrations on a real PostgreSQL 17 (upgrade, full rollback, upgrade). See the **Actions** tab; a red
