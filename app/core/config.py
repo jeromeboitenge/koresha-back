@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     # Seeded @demo.koresha accounts share a public password. In production they can't sign in
     # unless this is set (for a temporary demo deployment only).
     allow_demo_logins: bool = False
+    # How long an administrator's read-only support view of a user's account lasts.
+    support_view_minutes: int = 30
     # Shared with the website's /api/v1 proxy, which passes the visitor's IP in X-Koresha-Client-IP.
     # Rate limits trust that header only with this secret (empty = never trust it).
     proxy_secret: str = ""

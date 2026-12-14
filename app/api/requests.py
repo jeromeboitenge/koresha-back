@@ -34,6 +34,7 @@ from app.services.core import (
     with_unique_number,
 )
 from app.services.reminders import format_when, is_urgent, request_details
+from app.services.samples import ensure_bookable
 
 router = APIRouter(prefix="/requests", tags=["repair requests"])
 
@@ -83,6 +84,7 @@ def create_request(request: Request, data: s.RequestCreateIn, user: VerifiedCust
     tech = db.scalar(select(TechnicianProfile).where(TechnicianProfile.slug == data.technician_id))
     if tech is None or tech.verification_status not in LISTED_STATUSES or tech.user.status != AccountStatus.ACTIVE:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
+    ensure_bookable(tech.user)
     if data.service_mode.value not in (tech.service_modes or []):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "This technician does not offer that service mode")
 

@@ -241,6 +241,10 @@ class TechnicianCardOut(Schema):
     service_modes: list[ServiceMode]
     # Straight-line distance from the visitor, when they shared their location.
     distance_km: float | None = None
+    # An example profile (see app.services.samples): labelled on the site.
+    sample: bool = False
+    # False for samples on the live site: they can't be booked or messaged.
+    bookable: bool = True
 
 
 class TechnicianDetailOut(TechnicianCardOut):
@@ -494,6 +498,23 @@ class PayoutDecisionIn(Schema):
     reference: str | None = Field(default=None, max_length=160)
 
 
+class DemoDataCount(Schema):
+    label: str
+    count: int
+
+
+class DemoDataOut(Schema):
+    """What the sample (@demo.koresha) data consists of; `accounts` is 0 when there is none."""
+
+    accounts: int
+    items: list[DemoDataCount]
+    real_technicians_affected: int
+
+
+class DemoDataDeleteIn(Schema):
+    confirm: Literal["DELETE"]
+
+
 class EarningsOut(Schema):
     available_balance: float
     awaiting_confirmation: float = 0
@@ -577,6 +598,33 @@ class AdminUserOut(Schema):
     status: AccountStatus
     requests: int
     technician_slug: str | None
+
+
+class AdminCreateUserIn(Schema):
+    """An administrator adds someone. Technicians also need a city, phone and at least one specialty."""
+
+    full_name: Text160
+    email: Email
+    role: UserRole
+    phone: str | None = Field(default=None, max_length=32)
+    city: str | None = Field(default=None, max_length=100)
+    specialties: list[str] = Field(default_factory=list, max_length=12)
+    experience_years: int | None = Field(default=None, ge=0, le=60)
+
+
+class TemporaryPasswordOut(Schema):
+    """Shown to the administrator once, to pass on; the person changes it after signing in."""
+
+    user: AdminUserOut
+    temporary_password: str
+
+
+class SupportViewOut(Schema):
+    """A short, read-only access token for seeing the app exactly as this user sees it."""
+
+    user: UserOut
+    access_token: str
+    expires_in: int
 
 
 class AccountStatusIn(Schema):

@@ -37,6 +37,7 @@ from app.models import (
 from app.services import currency
 from app.services.notify_email import PendingEmail, queue_email
 from app.services.push import PendingPush, queue_push
+from app.services.samples import bookable, is_sample
 
 log = logging.getLogger("koresha.core")
 
@@ -248,13 +249,14 @@ def review_out(review: Review) -> s.ReviewOut:
 
 def _card_fields(tech: TechnicianProfile) -> dict:
     services = [service_out(item) for item in tech.services]
+    can_book = bookable(tech.user)  # False only for sample profiles on the live site
     return dict(
         id=tech.slug,
         name=tech.user.name,
         avatar=tech.user.avatar_url,
         title=tech.title,
         location=tech.user.city or "",
-        verified=tech.verification_status == VerificationStatus.VERIFIED,
+        verified=tech.verification_status == VerificationStatus.VERIFIED and can_book,
         rating=float(tech.rating_average or 0),
         review_count=tech.review_count,
         experience_years=tech.years_experience,
@@ -268,6 +270,8 @@ def _card_fields(tech: TechnicianProfile) -> dict:
         available_today=tech.available_today,
         next_available="Today" if tech.available_today else tech.next_available,
         service_modes=list(tech.service_modes or []),
+        sample=is_sample(tech.user),
+        bookable=can_book,
     )
 
 

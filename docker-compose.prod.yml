@@ -1,0 +1,79 @@
+# Koresha on your own server: PostgreSQL + API + website, with Docker Compose.
+#
+# Folder layout on the server (both repositories side by side):
+#   koresha/koresha-back   <- this file, and your .env (copy deploy.env.example)
+#   koresha/koreshi
+#
+#   cd koresha/koresha-back
+#   cp deploy.env.example .env      # then fill it in
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# The website listens on 127.0.0.1:3000 only. Put your HTTPS reverse proxy (Nginx, Caddy, ...) in
+# front of it for koresha.boitenge.com; see DEPLOYMENT.md, "Your own server (Docker)".
+# The API and the database are not reachable from outside: the website proxies /api/v1 to the API.
+
+name: koresha
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: koresha
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: koresha
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U koresha -d koresha"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: .
+    image: koresha-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://koresha:${POSTGRES_PASSWORD}@postgres:5432/koresha
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      FRONTEND_ORIGINS: ${SITE_URL:-https://koresha.boitenge.com}
+      MAIN_ADMIN_EMAIL: ${MAIN_ADMIN_EMAIL:-jeromeboitenge@gmail.com}
+      COOKIE_SECURE: "true"
+      COOKIE_SAMESITE: lax
+      ALLOW_DEV_TOKENS: "false"
+      ALLOW_DEMO_LOGINS: "false"
+      RATE_LIMIT_ENABLED: "true"
+      FORWARDED_ALLOW_IPS: "*"
+      PROXY_SECRET: ${PROXY_SECRET:?set PROXY_SECRET in .env}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      EMAIL_FROM_ADDRESS: ${EMAIL_FROM_ADDRESS:-}
+      EMAIL_FROM_NAME: ${EMAIL_FROM_NAME:-Koresha}
+      CLOUDINARY_URL: ${CLOUDINARY_URL:-}
+      CRON_SECRET: ${CRON_SECRET:-}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+
+  web:
+    build:
+      context: ../koreshi
+      args:
+        VITE_SITE_URL: ${SITE_URL:-https://koresha.boitenge.com}
+        VITE_GOOGLE_SITE_VERIFICATION: ${GOOGLE_SITE_VERIFICATION:-}
+        VITE_SENTRY_DSN: ${WEB_SENTRY_DSN:-}
+    image: koresha-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_PROXY_TARGET: http://api:4000
+      PROXY_SECRET: ${PROXY_SECRET}
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+
+volumes:
+  postgres-data:

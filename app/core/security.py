@@ -38,7 +38,15 @@ def aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
-def create_access_token(user_id: uuid.UUID, role: str, session_id: uuid.UUID) -> str:
+def create_access_token(
+    user_id: uuid.UUID,
+    role: str,
+    session_id: uuid.UUID,
+    *,
+    actor_id: uuid.UUID | None = None,
+    minutes: int | None = None,
+) -> str:
+    """`actor_id` marks a read-only support view: an administrator (the actor) seeing this user's account."""
     settings = get_settings()
     now = utcnow()
     payload = {
@@ -46,11 +54,13 @@ def create_access_token(user_id: uuid.UUID, role: str, session_id: uuid.UUID) ->
         "role": role,
         "sid": str(session_id),
         "iat": now,
-        "exp": now + timedelta(minutes=settings.access_token_minutes),
+        "exp": now + timedelta(minutes=minutes or settings.access_token_minutes),
         "iss": settings.jwt_issuer,
         "aud": settings.jwt_audience,
         "type": "access",
     }
+    if actor_id is not None:
+        payload["act"] = {"sub": str(actor_id)}
     return jwt.encode(payload, settings.secret_key, algorithm="HS256")
 
 

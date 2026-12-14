@@ -2,6 +2,7 @@
 
 Usage:  python -m app.seed            (refuses to run if users already exist)
         python -m app.seed --reset    (drops and recreates every table first — development only)
+        python -m app.seed --samples  (only the labelled sample technicians; safe on a live site)
 
 All timestamps are relative to "now" so dashboards always look current. Demo accounts share
 the password in DEMO_PASSWORD.
@@ -1249,7 +1250,22 @@ def run(reset: bool) -> None:
     print("  admin:      claire.sutton@demo.koresha")
 
 
+def add_samples_only() -> None:
+    from app.services.samples import add_sample_technicians
+
+    with SessionLocal() as db:
+        added = add_sample_technicians(db)
+        db.commit()
+    print(f"Added {added} sample technicians." if added else "The sample technicians are already there.")
+    print("Remove them any time: admin dashboard (Demo data), or python -m app.cleanup_demo --apply")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reset", action="store_true", help="drop and recreate all tables first (development only)")
-    run(parser.parse_args().reset)
+    parser.add_argument("--samples", action="store_true", help="only add the sample technicians (see app.services.samples)")
+    args = parser.parse_args()
+    if args.samples:
+        add_samples_only()
+    else:
+        run(args.reset)

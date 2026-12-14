@@ -1,0 +1,59 @@
+# The Koresha API on your own server, from the image on Docker Hub (built by
+# .github/workflows/docker.yml). The website stays on Vercel and reaches this API through its
+# /api/v1 proxy. See DEPLOYMENT.md, "Move the API to your own server".
+#
+#   mkdir -p ~/koresha-api && cd ~/koresha-api
+#   # put this file and server.env.example here, then:
+#   cp server.env.example .env && nano .env
+#   docker compose -f docker-compose.server.yml up -d
+#
+# Update to the newest image:
+#   docker compose -f docker-compose.server.yml pull && docker compose -f docker-compose.server.yml up -d
+#
+# The database is your Neon database by default (DATABASE_URL in .env). To run PostgreSQL on this
+# server instead, start with the "local-db" profile:
+#   docker compose -f docker-compose.server.yml --profile local-db up -d
+
+name: koresha-api
+
+services:
+  api:
+    image: ${API_IMAGE:?set API_IMAGE in .env, e.g. yourname/koresha-api:latest}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      APP_ENV: production
+      COOKIE_SECURE: "true"
+      ALLOW_DEV_TOKENS: "false"
+      RATE_LIMIT_ENABLED: "true"
+      # Requests arrive through your reverse proxy. Rate limits don't rely on this; see PROXY_SECRET.
+      FORWARDED_ALLOW_IPS: "*"
+    # Only your HTTPS reverse proxy on this machine talks to the API directly.
+    ports:
+      - "127.0.0.1:${API_PORT:-4000}:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  postgres:
+    profiles: [local-db]
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: koresha
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DB: koresha
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U koresha -d koresha"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres-data:

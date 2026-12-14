@@ -4,6 +4,9 @@
 #   BACKUP_DATABASE_URL  the Neon connection string (postgresql://...)
 #   BACKUP_PASSPHRASE    a long passphrase; you need it to restore, so store it somewhere safe
 #
+# Until both secrets are set, the nightly run is skipped with a warning (so it doesn't fail every
+# night); running it by hand without them fails, because then a backup was clearly expected.
+#
 # Restore: see DEPLOYMENT.md → "Backups".
 name: Database backup
 
@@ -12,22 +15,41 @@ on:
     - cron: "30 1 * * *" # 01:30 UTC every night (03:30 in Kigali)
   workflow_dispatch: {}
 
+permissions:
+  contents: read
+
 jobs:
   backup:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Check secrets
+        id: secrets
         env:
           DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
           PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
-          if [ -z "$DATABASE_URL" ] || [ -z "$PASSPHRASE" ]; then
-            echo "::error::Set the BACKUP_DATABASE_URL and BACKUP_PASSPHRASE repository secrets."
+          missing=""
+          [ -n "$DATABASE_URL" ] || missing="BACKUP_DATABASE_URL"
+          [ -n "$PASSPHRASE" ] || missing="${missing:+$missing and }BACKUP_PASSPHRASE"
+          if [ -z "$missing" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "configured=false" >> "$GITHUB_OUTPUT"
+          {
+            echo "### No backup made: backups aren't set up yet"
+            echo "Add the repository secret(s) $missing under **Settings → Secrets and variables → Actions**."
+            echo "See DEPLOYMENT.md → \"Backups\"."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "::error::No backup made: add the $missing repository secret(s) (DEPLOYMENT.md → Backups)."
             exit 1
           fi
+          echo "::warning::Nightly backup skipped: add the $missing repository secret(s) (DEPLOYMENT.md → Backups)."
 
       - name: Dump with PostgreSQL 17 tools
+        if: steps.secrets.outputs.configured == 'true'
         env:
           DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
         run: |
@@ -39,6 +61,7 @@ jobs:
           ls -lh koresha.dump
 
       - name: Encrypt
+        if: steps.secrets.outputs.configured == 'true'
         env:
           PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
@@ -49,6 +72,7 @@ jobs:
           shred -u koresha.dump
 
       - uses: actions/upload-artifact@v4
+        if: steps.secrets.outputs.configured == 'true'
         with:
           name: koresha-db-${{ env.STAMP }}
           path: koresha-*.dump.gpg

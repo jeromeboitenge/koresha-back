@@ -11,6 +11,11 @@ Browser ──► https://koresha.boitenge.com ──/api/v1/*──► https://
 
 Allow about 30 minutes. You need accounts on Neon, Render and Vercel (sign in with GitHub).
 
+**Running it on your own server instead?** Skip to [Your own server (Docker)](#your-own-server-docker):
+one command starts the database, the API and the website.
+Moving only the API off Render (website stays on Vercel)? See
+[Move the API to your own server (Docker Hub)](#move-the-api-to-your-own-server-docker-hub).
+
 ---
 
 ## 1. Create the database (Neon)
@@ -73,7 +78,6 @@ In Vercel → your project → **Settings → Environment Variables**, add these
 | `API_PROXY_TARGET` | your Render address, e.g. `https://koresha-api.onrender.com` |
 | `PROXY_SECRET` | the same value as `PROXY_SECRET` on Render |
 | `VITE_SITE_URL` | `https://koresha.boitenge.com` (the public address; required for search engines) |
-| `VITE_SHOW_DEMO_ACCOUNTS` | leave unset for a real launch; `true` only on a demo deployment |
 
 Then **Deployments → ⋯ → Redeploy** so the new values are built in.
 
@@ -149,6 +153,17 @@ deploy and every sign-in, as long as it has proved the email is its own:
 Signing up with the owner's email alone never grants admin rights, so nobody can claim it first.
 A technician account with that email is never converted; use a separate email for technician work.
 
+**What administrators can do** (admin dashboard):
+- **User management → Add person**: create a customer, technician or administrator. You get a
+  temporary password once, to pass on privately; they change it under Settings → Security.
+  Technicians you add still finish their profile and appear under **Verifications**.
+- **Support**: find anyone and press **See their account** to see Koresha exactly as they do:
+  their dashboard, requests, messages and settings. It is read-only (nothing can be changed or sent
+  in their name), lasts 30 minutes (`SUPPORT_VIEW_MINUTES`), is written to the activity log, and
+  shows as "Koresha support" in their signed-in devices. **Back to admin** returns to your account.
+  **Reset password** signs them out everywhere and gives a new temporary password.
+- Other administrators' accounts can't be opened or reset from the dashboard.
+
 ## 8. Emails and appointment reminders
 
 Brevo's free plan sends 300 emails a day, so Koresha only emails what can't wait:
@@ -194,8 +209,13 @@ transfer and records it.
 ## 9. Production readiness
 
 ### Remove the demo data before real customers arrive
-The demo seed created fake technicians, reviews and a demo administrator whose password is public.
-From this folder, with your Neon connection string:
+The demo seed created sample technicians, reviews and a demo administrator whose password is public.
+Remove them before you open the site to real customers.
+
+**From the dashboard (easiest):** sign in with your own administrator account (not the demo
+admin), open **Demo data** in the admin menu, check the counts, type `DELETE` and confirm.
+
+**From a terminal:** in this folder, with your Neon connection string:
 
 ```sh
 DATABASE_URL='your-neon-connection-string' .venv/bin/python -m app.cleanup_demo          # dry run
@@ -204,7 +224,20 @@ DATABASE_URL='your-neon-connection-string' .venv/bin/python -m app.cleanup_demo 
 
 The dry run lists what would be deleted and changes nothing. `--apply` asks you to type `DELETE`,
 then removes every `@demo.koresha` account and everything belonging to it in one transaction. Real
-accounts and the repair categories are kept. Afterwards remove `VITE_SHOW_DEMO_ACCOUNTS` in Vercel.
+accounts and the repair categories are kept. Both ways do the same thing and record it in the
+admin activity log.
+
+### Sample technicians while the marketplace is new
+So the site doesn't look empty before real technicians join, add six **sample technicians**: admin
+dashboard → **Demo data** → **Add sample technicians** (or `python -m app.seed --samples` on the
+server; with Docker, `docker compose -f docker-compose.prod.yml exec api python -m app.seed --samples`).
+It only adds rows and never changes existing data, so it is safe on the live site.
+
+On the live site they are honest about what they are: each card and profile says **Sample profile**,
+customers can't book or message them, they show no verified badge, completed jobs, reviews, phone or
+map pin, they are listed after every real technician, Google doesn't index them, and the homepage
+and category numbers leave them out. Remove them with the demo data (above) once enough real
+technicians have joined.
 
 ### Automatic checks
 Every push and pull request runs `.github/workflows/ci.yml`: lint, the test suite, and all database
@@ -230,6 +263,10 @@ each one for 30 days.
    - `BACKUP_PASSPHRASE`: a long passphrase. **Store it in a password manager**: without it a backup
      can't be opened, and anyone with it can read customer data.
 2. **Actions → Database backup → Run workflow** to make the first backup now.
+
+Until both secrets exist, the nightly run is skipped with a yellow warning instead of failing; a
+run started by hand fails, so you notice. If the database lives on your own server instead of Neon,
+GitHub can't reach it: use the `pg_dump` cron job from "Useful commands" there.
 
 To restore: download the artifact from the workflow run, then
 
@@ -262,7 +299,212 @@ starts, and the reminder loop runs continuously.
 - **Starting fresh for real users.** Create a new Neon database, run only
   `alembic upgrade head` (skip the seed), then create your administrator with
   `.venv/bin/python -m app.create_admin you@example.com "Your Name"` (it asks for a password),
-  and leave `VITE_SHOW_DEMO_ACCOUNTS` unset.
+  and sign in with it.
 - **Later, with your own domain** (for example `koresha.com`): you can keep this setup, or serve the
   API at `api.koresha.com` and the site at `koresha.com`; then set `VITE_API_URL` to the API's
   full address and add the site to `FRONTEND_ORIGINS`.
+
+---
+
+## Move the API to your own server (Docker Hub)
+
+GitHub builds the API image and pushes it to Docker Hub; your server only pulls and runs it. The
+website stays on Vercel, and the database can stay on Neon, so no data has to move.
+
+```
+Browser ──► koresha.boitenge.com (Vercel) ──/api/v1/*──► api.koresha.boitenge.com (your server) ──► Neon
+```
+
+**1. Docker Hub** (<https://hub.docker.com>, free account):
+- **Repositories → Create repository**: name `koresha-api`. Public is fine (the image holds no
+  secrets; they stay in the server's `.env`). Private works too: then run `docker login` on the
+  server once.
+- **Account settings → Personal access tokens → Generate new token**, access **Read & Write**.
+  Copy it: it is shown once.
+
+**2. GitHub** → `koresha-back` → **Settings → Secrets and variables → Actions → New repository
+secret**:
+- `DOCKERHUB_USERNAME`: your Docker Hub user name
+- `DOCKERHUB_TOKEN`: the token from step 1
+
+(Using another repository name than `koresha-api`? Add it under the **Variables** tab as
+`DOCKERHUB_REPOSITORY`.)
+
+**3. Publish the image.** Every commit on `main` whose tests pass is pushed as
+`<user>/koresha-api:latest` (and `:sha-<commit>`) by `.github/workflows/docker.yml`. To publish a
+fixed version, tag it: `git tag v1.0.0 && git push origin v1.0.0` gives `:1.0.0`. You can also run
+it by hand: **Actions → Docker image → Run workflow**. Check the image on Docker Hub → `koresha-api`
+→ **Tags**.
+
+**4. The server** (Ubuntu or Debian, Docker and the Compose plugin installed: `docker compose version`):
+
+```sh
+mkdir -p ~/koresha-api && cd ~/koresha-api
+curl -fsSLO https://raw.githubusercontent.com/jeromeboitenge/koresha-back/main/docker-compose.server.yml
+curl -fsSL https://raw.githubusercontent.com/jeromeboitenge/koresha-back/main/server.env.example -o .env
+nano .env        # API_IMAGE=<user>/koresha-api:latest, and copy the rest from Render → Environment
+docker compose -f docker-compose.server.yml up -d
+curl http://127.0.0.1:4000/health     # {"status":"ok"} (also checks the database)
+```
+
+Copy `SECRET_KEY` from Render to keep everyone signed in, and `PROXY_SECRET` must match Vercel's.
+The container applies database migrations itself when it starts.
+
+**5. HTTPS.** Point a DNS `A` record such as `api.koresha.boitenge.com` at the server, then put a
+reverse proxy in front of `127.0.0.1:4000`. Caddy gets the certificate by itself
+(`/etc/caddy/Caddyfile`):
+
+```
+api.koresha.boitenge.com {
+    reverse_proxy 127.0.0.1:4000
+}
+```
+
+Or Nginx, then `certbot --nginx -d api.koresha.boitenge.com`:
+
+```nginx
+server {
+    server_name api.koresha.boitenge.com;
+    client_max_body_size 5m;
+    location / {
+        proxy_pass http://127.0.0.1:4000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+Check `https://api.koresha.boitenge.com/health` in a browser.
+
+**6. Switch over.**
+1. Vercel → `koreshi` → **Settings → Environment Variables**: set `API_PROXY_TARGET` to
+   `https://api.koresha.boitenge.com`, then **Deployments → ⋯ → Redeploy**.
+2. Sign in on the site and open a dashboard to confirm it works.
+3. cron-job.org (step 8): change the reminder URL to
+   `https://api.koresha.boitenge.com/api/v1/internal/reminders`, and the uptime monitor's health URL.
+4. If the phone app calls the API directly, point it at the new address in its next release.
+5. When everything works for a day, suspend or delete the Render service.
+
+**Updating** after new commits reach Docker Hub:
+
+```sh
+cd ~/koresha-api
+docker compose -f docker-compose.server.yml pull && docker compose -f docker-compose.server.yml up -d
+```
+
+To roll back, set `API_IMAGE=<user>/koresha-api:sha-<older commit>` in `.env` and run `up -d`.
+Logs: `docker compose -f docker-compose.server.yml logs -f api`.
+
+**Database on the server instead of Neon** (optional): set `POSTGRES_PASSWORD` and
+`DATABASE_URL=postgresql://koresha:<that password>@postgres:5432/koresha` in `.env`, copy the
+data over once, then start with the `local-db` profile:
+
+```sh
+docker compose -f docker-compose.server.yml --profile local-db up -d postgres
+pg_dump --no-owner -Fc 'your-neon-connection-string' > neon.dump      # needs postgresql-client 17
+docker compose -f docker-compose.server.yml exec -T postgres pg_restore -U koresha -d koresha --no-owner < neon.dump
+docker compose -f docker-compose.server.yml --profile local-db up -d
+```
+
+Then back it up yourself (see "Useful commands" below); the GitHub backup workflow only covers Neon.
+
+---
+
+## Your own server (Docker)
+
+Everything runs in three containers on one server: PostgreSQL, the API (`Dockerfile` here) and the
+website (`Dockerfile` in `koreshi`). Only the website is published, on `127.0.0.1:3000`; your
+HTTPS reverse proxy sends `koresha.boitenge.com` to it, and the website forwards `/api/v1/*` to the
+API inside Docker.
+
+```
+Browser ──HTTPS──► Nginx/Caddy ──► web :3000 ──/api/v1/*──► api :4000 ──► postgres
+```
+
+You need a Linux server with Docker and the Compose plugin (`docker compose version`), at least
+1 GB of RAM (2 GB to build comfortably), and the domain's DNS `A` record pointing at the server.
+
+**1. Get the code** (both repositories side by side):
+
+```sh
+mkdir -p ~/koresha && cd ~/koresha
+git clone https://github.com/jeromeboitenge/koresha-back.git
+git clone https://github.com/jeromeboitenge/koreshi.git
+```
+
+**2. Fill in the settings:**
+
+```sh
+cd ~/koresha/koresha-back
+cp deploy.env.example .env
+openssl rand -base64 36    # run three times: POSTGRES_PASSWORD, SECRET_KEY, PROXY_SECRET
+nano .env
+```
+
+Add the Brevo, Cloudinary and `CRON_SECRET` values as in steps 6 and 8. `.env` stays on the
+server: it is ignored by git.
+
+**3. Build and start:**
+
+```sh
+docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml ps      # all three "healthy" after a minute
+curl -I http://127.0.0.1:3000                    # HTTP/1.1 200 OK
+```
+
+The API creates and updates the database tables itself on every start. The database starts empty
+(no demo data): sign up on the site with `MAIN_ADMIN_EMAIL` and verify the email, and that account
+becomes the administrator.
+
+**4. Put HTTPS in front.** The reverse proxy **must set `X-Real-IP` itself** (overwriting what the
+browser sent), because rate limits are applied per visitor IP.
+
+Nginx (with a certificate from `certbot --nginx -d koresha.boitenge.com`):
+
+```nginx
+server {
+    server_name koresha.boitenge.com;
+    client_max_body_size 5m;
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    listen 443 ssl;    # lines added by certbot
+}
+```
+
+Or Caddy (gets the certificate by itself), in `/etc/caddy/Caddyfile`:
+
+```
+koresha.boitenge.com {
+    reverse_proxy 127.0.0.1:3000 {
+        header_up X-Real-IP {remote_host}
+    }
+}
+```
+
+**Updating** after new commits:
+
+```sh
+cd ~/koresha/koreshi && git pull
+cd ~/koresha/koresha-back && git pull
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+**Useful commands** (from `~/koresha/koresha-back`):
+
+| What | Command |
+| --- | --- |
+| Logs | `docker compose -f docker-compose.prod.yml logs -f api web` |
+| Make someone an admin | `docker compose -f docker-compose.prod.yml exec api python -m app.create_admin you@example.com "Your Name"` |
+| Back up the database | `docker compose -f docker-compose.prod.yml exec -T postgres pg_dump -U koresha -Fc koresha > koresha-$(date +%F).dump` |
+| Restore a backup | `docker compose -f docker-compose.prod.yml exec -T postgres pg_restore -U koresha -d koresha --clean --if-exists < koresha-DATE.dump` |
+
+Put the backup command in a daily cron job and copy the files off the server. The API runs all the
+time here, so appointment reminders go out without cron-job.org (step 8 is optional). If you
+change `SITE_URL` or `GOOGLE_SITE_VERIFICATION`, rebuild with `up -d --build`: they are built into
+the website.
