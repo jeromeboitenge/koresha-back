@@ -13,6 +13,8 @@ Allow about 30 minutes. You need accounts on Neon, Render and Vercel (sign in wi
 
 **Running it on your own server instead?** Skip to [Your own server (Docker)](#your-own-server-docker):
 one command starts the database, the API and the website.
+Moving only the API off Render (website stays on Vercel)? See
+[Move the API to your own server (Docker Hub)](#move-the-api-to-your-own-server-docker-hub).
 
 ---
 
@@ -297,6 +299,111 @@ starts, and the reminder loop runs continuously.
 - **Later, with your own domain** (for example `koresha.com`): you can keep this setup, or serve the
   API at `api.koresha.com` and the site at `koresha.com`; then set `VITE_API_URL` to the API's
   full address and add the site to `FRONTEND_ORIGINS`.
+
+---
+
+## Move the API to your own server (Docker Hub)
+
+GitHub builds the API image and pushes it to Docker Hub; your server only pulls and runs it. The
+website stays on Vercel, and the database can stay on Neon, so no data has to move.
+
+```
+Browser ──► koresha.boitenge.com (Vercel) ──/api/v1/*──► api.koresha.boitenge.com (your server) ──► Neon
+```
+
+**1. Docker Hub** (<https://hub.docker.com>, free account):
+- **Repositories → Create repository**: name `koresha-api`. Public is fine (the image holds no
+  secrets; they stay in the server's `.env`). Private works too: then run `docker login` on the
+  server once.
+- **Account settings → Personal access tokens → Generate new token**, access **Read & Write**.
+  Copy it: it is shown once.
+
+**2. GitHub** → `koresha-back` → **Settings → Secrets and variables → Actions → New repository
+secret**:
+- `DOCKERHUB_USERNAME`: your Docker Hub user name
+- `DOCKERHUB_TOKEN`: the token from step 1
+
+(Using another repository name than `koresha-api`? Add it under the **Variables** tab as
+`DOCKERHUB_REPOSITORY`.)
+
+**3. Publish the image.** Every commit on `main` whose tests pass is pushed as
+`<user>/koresha-api:latest` (and `:sha-<commit>`) by `.github/workflows/docker.yml`. To publish a
+fixed version, tag it: `git tag v1.0.0 && git push origin v1.0.0` gives `:1.0.0`. You can also run
+it by hand: **Actions → Docker image → Run workflow**. Check the image on Docker Hub → `koresha-api`
+→ **Tags**.
+
+**4. The server** (Ubuntu or Debian, Docker and the Compose plugin installed: `docker compose version`):
+
+```sh
+mkdir -p ~/koresha-api && cd ~/koresha-api
+curl -fsSLO https://raw.githubusercontent.com/jeromeboitenge/koresha-back/main/docker-compose.server.yml
+curl -fsSL https://raw.githubusercontent.com/jeromeboitenge/koresha-back/main/server.env.example -o .env
+nano .env        # API_IMAGE=<user>/koresha-api:latest, and copy the rest from Render → Environment
+docker compose -f docker-compose.server.yml up -d
+curl http://127.0.0.1:4000/health     # {"status":"ok"} (also checks the database)
+```
+
+Copy `SECRET_KEY` from Render to keep everyone signed in, and `PROXY_SECRET` must match Vercel's.
+The container applies database migrations itself when it starts.
+
+**5. HTTPS.** Point a DNS `A` record such as `api.koresha.boitenge.com` at the server, then put a
+reverse proxy in front of `127.0.0.1:4000`. Caddy gets the certificate by itself
+(`/etc/caddy/Caddyfile`):
+
+```
+api.koresha.boitenge.com {
+    reverse_proxy 127.0.0.1:4000
+}
+```
+
+Or Nginx, then `certbot --nginx -d api.koresha.boitenge.com`:
+
+```nginx
+server {
+    server_name api.koresha.boitenge.com;
+    client_max_body_size 5m;
+    location / {
+        proxy_pass http://127.0.0.1:4000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+Check `https://api.koresha.boitenge.com/health` in a browser.
+
+**6. Switch over.**
+1. Vercel → `koreshi` → **Settings → Environment Variables**: set `API_PROXY_TARGET` to
+   `https://api.koresha.boitenge.com`, then **Deployments → ⋯ → Redeploy**.
+2. Sign in on the site and open a dashboard to confirm it works.
+3. cron-job.org (step 8): change the reminder URL to
+   `https://api.koresha.boitenge.com/api/v1/internal/reminders`, and the uptime monitor's health URL.
+4. If the phone app calls the API directly, point it at the new address in its next release.
+5. When everything works for a day, suspend or delete the Render service.
+
+**Updating** after new commits reach Docker Hub:
+
+```sh
+cd ~/koresha-api
+docker compose -f docker-compose.server.yml pull && docker compose -f docker-compose.server.yml up -d
+```
+
+To roll back, set `API_IMAGE=<user>/koresha-api:sha-<older commit>` in `.env` and run `up -d`.
+Logs: `docker compose -f docker-compose.server.yml logs -f api`.
+
+**Database on the server instead of Neon** (optional): set `POSTGRES_PASSWORD` and
+`DATABASE_URL=postgresql://koresha:<that password>@postgres:5432/koresha` in `.env`, copy the
+data over once, then start with the `local-db` profile:
+
+```sh
+docker compose -f docker-compose.server.yml --profile local-db up -d postgres
+pg_dump --no-owner -Fc 'your-neon-connection-string' > neon.dump      # needs postgresql-client 17
+docker compose -f docker-compose.server.yml exec -T postgres pg_restore -U koresha -d koresha --no-owner < neon.dump
+docker compose -f docker-compose.server.yml --profile local-db up -d
+```
+
+Then back it up yourself (see "Useful commands" below); the GitHub backup workflow only covers Neon.
 
 ---
 
