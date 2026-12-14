@@ -41,6 +41,7 @@ from app.services.accounts import (
     temporary_password,
 )
 from app.services.core import dollars, log_activity, money_label, notify, recalculate_rating, user_out
+from app.services.samples import add_sample_technicians
 
 router = APIRouter(prefix="/admin", tags=["administration"])
 
@@ -552,6 +553,24 @@ def _demo_data_out(plan: Plan) -> s.DemoDataOut:
         items=[s.DemoDataCount(label=label, count=count) for label, count in plan.counts.items() if count],
         real_technicians_affected=len(plan.real_technicians_reviewed),
     )
+
+
+@router.post("/demo-data/samples", response_model=s.DemoDataOut, status_code=status.HTTP_201_CREATED)
+def add_samples(admin: AdminUser, db: DB):
+    """Add the labelled sample technicians so the marketplace isn't empty before real technicians join."""
+    added = add_sample_technicians(db)
+    if not added:
+        raise HTTPException(status.HTTP_409_CONFLICT, "The sample technicians are already on the site")
+    log_activity(
+        db,
+        "demo.samples_added",
+        "Sample technicians added",
+        f"{admin.name} added {added} sample technician profiles.",
+        ActivityTone.BRAND,
+        admin.id,
+    )
+    db.commit()
+    return _demo_data_out(build_plan(db))
 
 
 @router.get("/demo-data", response_model=s.DemoDataOut)
