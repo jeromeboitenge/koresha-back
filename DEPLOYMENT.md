@@ -264,6 +264,10 @@ each one for 30 days.
      can't be opened, and anyone with it can read customer data.
 2. **Actions → Database backup → Run workflow** to make the first backup now.
 
+Until both secrets exist, the nightly run is skipped with a yellow warning instead of failing; a
+run started by hand fails, so you notice. If the database lives on your own server instead of Neon,
+GitHub can't reach it: use the `pg_dump` cron job from "Useful commands" there.
+
 To restore: download the artifact from the workflow run, then
 
 ```sh
