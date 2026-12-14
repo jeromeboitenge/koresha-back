@@ -1,11 +1,12 @@
 from datetime import timedelta
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from sqlalchemy import func, or_, select, update
 
 from app import schemas as s
 from app.cleanup_demo import DEMO_DOMAIN, Plan, apply_plan, build_plan
+from app.core.config import get_settings
 from app.core.deps import DB, AdminUser, parse_uuid
 from app.core.enums import (
     AccountStatus,
@@ -18,7 +19,8 @@ from app.core.enums import (
     UserRole,
     VerificationStatus,
 )
-from app.core.security import aware, utcnow
+from app.core.ratelimit import client_ip
+from app.core.security import aware, create_access_token, hash_password, utcnow
 from app.models import (
     ActivityEvent,
     Payout,
@@ -30,7 +32,15 @@ from app.models import (
     User,
     UserSession,
 )
-from app.services.core import dollars, log_activity, money_label, notify, recalculate_rating
+from app.services.accounts import (
+    DEFAULT_PREFERENCES,
+    SUPPORT_VIEW_AGENT,
+    check_categories,
+    create_technician_profile,
+    split_name,
+    temporary_password,
+)
+from app.services.core import dollars, log_activity, money_label, notify, recalculate_rating, user_out
 
 router = APIRouter(prefix="/admin", tags=["administration"])
 
@@ -147,29 +157,125 @@ def list_users(
             select(RepairRequest.customer_id, func.count()).where(RepairRequest.customer_id.in_(ids)).group_by(RepairRequest.customer_id)
         ).all()
     )
-    items = []
-    for u in users:
-        tech = u.technician
-        if u.role == UserRole.TECHNICIAN and tech:
-            verification, n = tech.verification_status, tech.completed_jobs
-        else:
-            verification, n = VerificationStatus.VERIFIED, customer_counts.get(u.id, 0)
-        items.append(
-            s.AdminUserOut(
-                id=str(u.id),
-                name=u.name,
-                initials=u.initials,
-                email=u.email,
-                role=u.role,
-                location=u.city or "—",
-                joined=u.created_at,
-                verification=verification,
-                status=u.status,
-                requests=n,
-                technician_slug=tech.slug if tech else None,
-            )
-        )
+    items = [_admin_user_out(u, customer_counts.get(u.id, 0)) for u in users]
     return s.Page(items=items, total=total, limit=limit, offset=offset)
+
+
+def _admin_user_out(u: User, customer_requests: int = 0) -> s.AdminUserOut:
+    tech = u.technician
+    if u.role == UserRole.TECHNICIAN and tech:
+        verification, n = tech.verification_status, tech.completed_jobs
+    else:
+        verification, n = VerificationStatus.VERIFIED, customer_requests
+    return s.AdminUserOut(
+        id=str(u.id),
+        name=u.name,
+        initials=u.initials,
+        email=u.email,
+        role=u.role,
+        location=u.city or "—",
+        joined=u.created_at,
+        verification=verification,
+        status=u.status,
+        requests=n,
+        technician_slug=tech.slug if tech else None,
+    )
+
+
+def _other_user(db: DB, admin: User, user_id: str, action: str) -> User:
+    """A user an administrator acts on: not themselves, not a deleted account, not another administrator."""
+    user = db.get(User, parse_uuid(user_id, "User"))
+    if user is None or user.deleted_at is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    if user.id == admin.id:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"You cannot {action} your own account")
+    if user.role == UserRole.ADMIN:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"You cannot {action} another administrator's account")
+    return user
+
+
+@router.post("/users", response_model=s.TemporaryPasswordOut, status_code=status.HTTP_201_CREATED)
+def create_user(data: s.AdminCreateUserIn, admin: AdminUser, db: DB):
+    """Add a customer, technician or administrator. They sign in with the temporary password shown once."""
+    if db.scalar(select(User.id).where(func.lower(User.email) == data.email.lower())):
+        raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
+    is_tech = data.role == UserRole.TECHNICIAN
+    if is_tech:
+        if not (data.city and data.phone and data.specialties):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Technicians need a city, a phone number and at least one specialty")
+        check_categories(db, data.specialties)
+    password = temporary_password()
+    first, last = split_name(data.full_name)
+    user = User(
+        email=data.email,
+        password_hash=hash_password(password),
+        first_name=first,
+        last_name=last,
+        phone=data.phone,
+        city=data.city,
+        role=data.role,
+        # The administrator vouches for the address; there is no code to confirm.
+        email_verified_at=utcnow(),
+        preferences=dict(DEFAULT_PREFERENCES),
+    )
+    db.add(user)
+    db.flush()
+    if is_tech:
+        create_technician_profile(db, user, data.full_name, data.specialties, data.experience_years or 0, None)
+    log_activity(
+        db,
+        "user.created",
+        "Account created",
+        f"{admin.name} added {user.name} ({user.email}) as {data.role.value}.",
+        ActivityTone.AMBER if data.role == UserRole.ADMIN else ActivityTone.BRAND,
+        admin.id,
+    )
+    db.commit()
+    db.refresh(user)
+    return s.TemporaryPasswordOut(user=_admin_user_out(user), temporary_password=password)
+
+
+@router.post("/users/{user_id}/password", response_model=s.TemporaryPasswordOut)
+def reset_user_password(user_id: str, admin: AdminUser, db: DB):
+    """Give someone a new temporary password (e.g. they lost access to their email) and sign them out everywhere."""
+    user = _other_user(db, admin, user_id, "reset the password of")
+    password = temporary_password()
+    user.password_hash = hash_password(password)
+    db.execute(update(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None)).values(revoked_at=utcnow()))
+    log_activity(
+        db, "user.password_reset", "Password reset by support", f"{admin.name} reset {user.name}'s password.", ActivityTone.AMBER, admin.id
+    )
+    db.commit()
+    return s.TemporaryPasswordOut(user=_admin_user_out(user), temporary_password=password)
+
+
+@router.post("/users/{user_id}/support-view", response_model=s.SupportViewOut)
+def start_support_view(user_id: str, request: Request, admin: AdminUser, db: DB):
+    """See the app exactly as this person does, read-only, for a short time. Logged, and listed in their devices."""
+    user = _other_user(db, admin, user_id, "open a support view of")
+    minutes = get_settings().support_view_minutes
+    session = UserSession(
+        user_id=user.id,
+        user_agent=f"{SUPPORT_VIEW_AGENT} · {admin.name}"[:500],
+        ip_address=client_ip(request),
+        expires_at=utcnow() + timedelta(minutes=minutes),
+    )
+    db.add(session)
+    db.flush()
+    log_activity(
+        db,
+        "support.view",
+        "Support view opened",
+        f"{admin.name} opened {user.name}'s account in read-only support view.",
+        ActivityTone.AMBER,
+        admin.id,
+    )
+    db.commit()
+    return s.SupportViewOut(
+        user=user_out(user),
+        access_token=create_access_token(user.id, user.role.value, session.id, actor_id=admin.id, minutes=minutes),
+        expires_in=minutes * 60,
+    )
 
 
 @router.patch("/users/{user_id}/status", response_model=s.Ok)
