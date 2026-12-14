@@ -5,13 +5,16 @@ time-sensitive items (an appointment or a needed repair within 24 hours). Everyt
 every chat message, stays in the app's notification bell.
 """
 
+import uuid
 from datetime import timedelta
 
 import pytest
 from conftest import ADMIN, API, login
+from sqlalchemy import update
 
 from app.core.db import SessionLocal
 from app.core.security import utcnow
+from app.models import Appointment
 from app.services import notify_email, verification
 from app.services.email_templates import EmailContent, render
 from app.services.reminders import send_due_reminders
@@ -119,9 +122,19 @@ def test_appointments_emailed_only_when_close_and_reminded_once(client, outbox):
     ).json()
     assert outbox == []
 
+    # The demo seed books appointments at fixed times of day, so depending on when the tests run
+    # some fall inside the windows below. Count them as reminded: this test is about its own.
+    with SessionLocal() as db:
+        db.execute(
+            update(Appointment)
+            .where(Appointment.id != uuid.UUID(appt["id"]), Appointment.reminder_sent_at.is_(None))
+            .values(reminder_sent_at=utcnow())
+        )
+        db.commit()
+
     # The reminder job emails both people once it's under 24 hours away, and only once.
     with SessionLocal() as db:
-        assert send_due_reminders(db, now=later - timedelta(hours=20)) >= 1
+        assert send_due_reminders(db, now=later - timedelta(hours=20)) == 1
         assert send_due_reminders(db, now=later - timedelta(hours=19)) == 0
     assert [m["subject"] for m in to(outbox, CUSTOMER)] == ["Reminder: Drop-off"]
     assert [m["subject"] for m in to(outbox, TECH)] == ["Reminder: Drop-off"]
