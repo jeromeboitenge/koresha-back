@@ -19,6 +19,16 @@ def _unauthorized(detail: str = "Authentication required") -> HTTPException:
     return HTTPException(status.HTTP_401_UNAUTHORIZED, detail, headers={"WWW-Authenticate": "Bearer"})
 
 
+# Support views are read-only. The only change they may make is ending themselves.
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+SUPPORT_VIEW_END_PATH = "/auth/support-view/end"
+
+
+def support_viewer(request: Request) -> uuid.UUID | None:
+    """The administrator looking at this account in a read-only support view, if any."""
+    return getattr(request.state, "support_viewer_id", None)
+
+
 def get_current_user(request: Request, db: DB) -> User:
     header = request.headers.get("authorization", "")
     scheme, _, token = header.partition(" ")
@@ -28,8 +38,12 @@ def get_current_user(request: Request, db: DB) -> User:
         payload = decode_access_token(token)
         user_id = uuid.UUID(payload["sub"])
         session_id = uuid.UUID(payload["sid"])
-    except (jwt.PyJWTError, ValueError, KeyError) as exc:
+        actor = payload.get("act")
+        viewer_id = uuid.UUID(actor["sub"]) if actor else None
+    except (jwt.PyJWTError, ValueError, KeyError, TypeError) as exc:
         raise _unauthorized("Invalid or expired token") from exc
+    if viewer_id is not None and request.method not in SAFE_METHODS and not request.url.path.endswith(SUPPORT_VIEW_END_PATH):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "This is a read-only support view: changes are turned off.")
 
     session = db.get(UserSession, session_id)
     if session is None or session.revoked_at is not None or session.user_id != user_id:
@@ -37,16 +51,19 @@ def get_current_user(request: Request, db: DB) -> User:
     user = db.get(User, user_id)
     if user is None:
         raise _unauthorized()
-    if user.status != AccountStatus.ACTIVE:
+    # Support may look at a suspended account (e.g. to review a report); the owner may not use it.
+    if user.status != AccountStatus.ACTIVE and viewer_id is None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This account is suspended")
 
     now = utcnow()
-    # Presence ("online") is derived from last_seen_at; throttle writes to once a minute.
-    if user.last_seen_at is None or now - aware(user.last_seen_at) > timedelta(minutes=1):
+    # Presence ("online") is derived from last_seen_at; throttle writes to once a minute. A support
+    # view must not make the person look online.
+    if viewer_id is None and (user.last_seen_at is None or now - aware(user.last_seen_at) > timedelta(minutes=1)):
         user.last_seen_at = now
         session.last_used_at = now
         db.commit()
     request.state.session_id = session_id
+    request.state.support_viewer_id = viewer_id
     return user
 
 
