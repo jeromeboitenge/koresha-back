@@ -316,9 +316,8 @@ Browser ──► koresha.boitenge.com (Vercel) ──/api/v1/*──► api.kor
 ```
 
 **1. Docker Hub** (<https://hub.docker.com>, free account):
-- **Repositories → Create repository**: name `koresha-api`. Public is fine (the image holds no
-  secrets; they stay in the server's `.env`). Private works too: then run `docker login` on the
-  server once.
+- The repository is **`boitenge/koresha`** (public: fine, the image holds no secrets; they stay
+  in the server's `.env`). If you make it private, run `docker login` on the server once.
 - **Account settings → Personal access tokens → Generate new token**, access **Read & Write**.
   Copy it: it is shown once.
 
@@ -327,13 +326,13 @@ secret**:
 - `DOCKERHUB_USERNAME`: your Docker Hub user name
 - `DOCKERHUB_TOKEN`: the token from step 1
 
-(Using another repository name than `koresha-api`? Add it under the **Variables** tab as
+(Using another repository name than `koresha`? Add it under the **Variables** tab as
 `DOCKERHUB_REPOSITORY`.)
 
 **3. Publish the image.** Every commit on `main` whose tests pass is pushed as
-`<user>/koresha-api:latest` (and `:sha-<commit>`) by `.github/workflows/docker.yml`. To publish a
+`boitenge/koresha:latest` (and `:sha-<commit>`) by `.github/workflows/docker.yml`. To publish a
 fixed version, tag it: `git tag v1.0.0 && git push origin v1.0.0` gives `:1.0.0`. You can also run
-it by hand: **Actions → Docker image → Run workflow**. Check the image on Docker Hub → `koresha-api`
+it by hand: **Actions → Docker image → Run workflow**. Check the image on Docker Hub → `koresha`
 → **Tags**.
 
 **4. The server** (Ubuntu or Debian, Docker and the Compose plugin installed: `docker compose version`):
@@ -342,7 +341,7 @@ it by hand: **Actions → Docker image → Run workflow**. Check the image on Do
 mkdir -p ~/koresha-api && cd ~/koresha-api
 curl -fsSLO https://raw.githubusercontent.com/jeromeboitenge/koresha-back/main/docker-compose.server.yml
 curl -fsSL https://raw.githubusercontent.com/jeromeboitenge/koresha-back/main/server.env.example -o .env
-nano .env        # API_IMAGE=<user>/koresha-api:latest, and copy the rest from Render → Environment
+nano .env        # API_IMAGE=boitenge/koresha:latest is preset; copy the rest from Render → Environment
 docker compose -f docker-compose.server.yml up -d
 curl http://127.0.0.1:4000/health     # {"status":"ok"} (also checks the database)
 ```
@@ -393,7 +392,7 @@ cd ~/koresha-api
 docker compose -f docker-compose.server.yml pull && docker compose -f docker-compose.server.yml up -d
 ```
 
-To roll back, set `API_IMAGE=<user>/koresha-api:sha-<older commit>` in `.env` and run `up -d`.
+To roll back, set `API_IMAGE=boitenge/koresha:sha-<older commit>` in `.env` and run `up -d`.
 Logs: `docker compose -f docker-compose.server.yml logs -f api`.
 
 **Database on the server instead of Neon** (optional): set `POSTGRES_PASSWORD` and
