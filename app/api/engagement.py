@@ -8,7 +8,7 @@ from sqlalchemy import func, or_, select, update
 from app import schemas as s
 from app.api.public import LISTED_STATUSES
 from app.api.requests import ensure_conversation, load_request
-from app.core.deps import DB, CurrentUser, CustomerUser, VerifiedUser, parse_uuid
+from app.core.deps import DB, CurrentUser, CustomerUser, VerifiedUser, parse_uuid, support_viewer
 from app.core.enums import (
     ActivityTone,
     AppointmentStatus,
@@ -289,14 +289,15 @@ def start_conversation(request: Request, data: s.ConversationStartIn, user: Veri
 
 
 @router.get("/conversations/{conversation_id}/messages", response_model=list[s.MessageOut])
-def list_messages(conversation_id: str, user: CurrentUser, db: DB, limit: int = Query(default=200, ge=1, le=500)):
+def list_messages(request: Request, conversation_id: str, user: CurrentUser, db: DB, limit: int = Query(default=200, ge=1, le=500)):
     conv = _conversation_for(db, conversation_id, user)
-    db.execute(
-        update(Message)
-        .where(Message.conversation_id == conv.id, Message.sender_id != user.id, Message.read_at.is_(None))
-        .values(read_at=utcnow())
-    )
-    db.commit()
+    if support_viewer(request) is None:  # support looking at the chat must not mark it read
+        db.execute(
+            update(Message)
+            .where(Message.conversation_id == conv.id, Message.sender_id != user.id, Message.read_at.is_(None))
+            .values(read_at=utcnow())
+        )
+        db.commit()
     rows = db.scalars(select(Message).where(Message.conversation_id == conv.id).order_by(Message.created_at.desc()).limit(limit)).all()
     return [
         s.MessageOut(id=str(m.id), sender_id=str(m.sender_id), mine=m.sender_id == user.id, body=m.body, created_at=m.created_at)
