@@ -18,7 +18,7 @@ name: koresha-api
 
 services:
   api:
-    image: ${API_IMAGE:?set API_IMAGE in .env, e.g. yourname/koresha-api:latest}
+    image: ${API_IMAGE:?set API_IMAGE in .env, e.g. boitenge/koresha:latest}
     restart: unless-stopped
     env_file: .env
     environment:
