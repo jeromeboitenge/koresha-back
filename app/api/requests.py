@@ -14,7 +14,7 @@ from app.core.enums import (
     UserRole,
 )
 from app.core.ratelimit import limiter
-from app.core.security import aware, utcnow
+from app.core.security import as_utc, aware, utcnow
 from app.models import (
     Conversation,
     Dispute,
@@ -125,7 +125,7 @@ def create_request(request: Request, data: s.RequestCreateIn, user: VerifiedCust
             issue=data.issue,
             service_mode=data.service_mode,
             location=data.location or user.city or tech.user.city or "",
-            preferred_at=data.preferred_at,
+            preferred_at=as_utc(data.preferred_at),
             contact_name=data.contact_name,
             contact=data.contact,
             estimate_cents=service.price_cents if service else 0,
