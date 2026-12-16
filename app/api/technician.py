@@ -12,6 +12,7 @@ from app.core.enums import DisputeOutcome, DisputeStatus, NotificationKind, Payo
 from app.core.security import aware, utcnow
 from app.models import Dispute, Payout, RepairRequest, TechnicianProfile, TechnicianService
 from app.services.accounts import check_categories
+from app.services.availability import validate_hours
 from app.services.core import (
     announce_if_onboarded,
     cents,
@@ -58,6 +59,17 @@ def upload_photo(data: s.PhotoIn, tech: CurrentTechnician, db: DB):
     except MediaUploadError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "We couldn't save the photo right now. Try again shortly.") from exc
     announce_if_onboarded(db, tech, was_complete)
+    db.commit()
+    db.refresh(tech)
+    return _self_out(db, tech)
+
+
+@router.put("/hours", response_model=s.TechnicianSelfOut)
+def save_hours(data: s.WorkingHoursIn, tech: CurrentTechnician, db: DB):
+    try:
+        tech.working_hours = validate_hours(data.hours)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     db.commit()
     db.refresh(tech)
     return _self_out(db, tech)
