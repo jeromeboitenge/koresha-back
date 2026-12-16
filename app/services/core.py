@@ -371,6 +371,10 @@ def _request_out(req: RepairRequest, viewer: User, has_review: bool, conversatio
         updates=[s.RequestUpdateOut(id=str(u.id), text=u.text, created_at=u.created_at) for u in req.updates],
         quote=quote_out(req),
         warranty_until=req.warranty_until,
+        photos=[
+            s.RequestPhotoOut(id=str(p.id), url=p.url, by_technician=p.author_id == req.technician.user_id, created_at=p.created_at)
+            for p in req.photos
+        ],
     )
 
 
