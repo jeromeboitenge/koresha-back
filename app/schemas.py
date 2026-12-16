@@ -526,6 +526,11 @@ class MessageOut(Schema):
     mine: bool
     body: str
     created_at: datetime
+    read_at: datetime | None = None  # when the other person saw it
+
+
+class PresenceOut(Schema):
+    other_typing: bool
 
 
 class ConversationOut(Schema):
