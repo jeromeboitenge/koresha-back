@@ -16,6 +16,8 @@ from app import schemas as s
 from app.core.enums import (
     AccountStatus,
     ActivityTone,
+    DisputeOutcome,
+    DisputeStatus,
     NotificationKind,
     RequestStatus,
     ReviewStatus,
@@ -26,6 +28,7 @@ from app.core.security import aware, utcnow
 from app.models import (
     ActivityEvent,
     Conversation,
+    Dispute,
     Notification,
     RepairRequest,
     Review,
@@ -323,14 +326,56 @@ def requests_out(db: Session, reqs: list[RepairRequest], viewer: User) -> list[s
     conversations = (
         dict(db.execute(select(Conversation.request_id, Conversation.id).where(Conversation.request_id.in_(ids))).all()) if ids else {}
     )
-    return [_request_out(r, viewer, r.id in reviewed, conversations.get(r.id)) for r in reqs]
+    latest: dict[uuid.UUID, Dispute] = {}
+    if ids:
+        for d in db.scalars(select(Dispute).where(Dispute.request_id.in_(ids)).order_by(Dispute.created_at, Dispute.number)).unique():
+            latest[d.request_id] = d
+    return [_request_out(r, viewer, r.id in reviewed, conversations.get(r.id), latest.get(r.id)) for r in reqs]
 
 
 def request_out(db: Session, req: RepairRequest, viewer: User) -> s.RequestOut:
     return requests_out(db, [req], viewer)[0]
 
 
-def _request_out(req: RepairRequest, viewer: User, has_review: bool, conversation_id: uuid.UUID | None) -> s.RequestOut:
+def can_open_dispute(req: RepairRequest, latest: Dispute | None) -> bool:
+    """A finished repair can be disputed before the customer confirms it, or later under its warranty."""
+    if req.status != RequestStatus.COMPLETED:
+        return False
+    if latest is not None and (latest.status == DisputeStatus.OPEN or latest.outcome == DisputeOutcome.REFUND):
+        return False
+    if req.confirmed_at is None:
+        return True
+    until = req.warranty_until
+    return until is not None and utcnow() < aware(until)
+
+
+def dispute_out(d: Dispute) -> s.DisputeOut:
+    req = d.request
+    return s.DisputeOut(
+        id=str(d.id),
+        code=d.code,
+        request_id=str(req.id),
+        request_code=req.code,
+        device=req.device,
+        service=req.service_name,
+        amount=dollars(req.estimate_cents),
+        customer_name=req.customer.name,
+        technician_name=req.technician.user.name,
+        reason=d.reason,
+        description=d.description,
+        status=d.status,
+        outcome=d.outcome,
+        technician_response=d.technician_response,
+        technician_responded_at=d.technician_responded_at,
+        resolution_note=d.resolution_note,
+        resolved_at=d.resolved_at,
+        created_at=d.created_at,
+    )
+
+
+def _request_out(
+    req: RepairRequest, viewer: User, has_review: bool, conversation_id: uuid.UUID | None, dispute: Dispute | None = None
+) -> s.RequestOut:
     # Contact details are only shared with the assigned technician once the job is accepted.
     show_contact = (
         viewer.role == UserRole.ADMIN
@@ -375,6 +420,8 @@ def _request_out(req: RepairRequest, viewer: User, has_review: bool, conversatio
             s.RequestPhotoOut(id=str(p.id), url=p.url, by_technician=p.author_id == req.technician.user_id, created_at=p.created_at)
             for p in req.photos
         ],
+        dispute=dispute_out(dispute) if dispute else None,
+        can_dispute=viewer.id == req.customer_id and can_open_dispute(req, dispute),
     )
 
 
