@@ -49,6 +49,26 @@ class QuoteStatus(StrEnum):
     EXPIRED = "expired"  # the job finished or was cancelled before the customer answered
 
 
+class DisputeReason(StrEnum):
+    NOT_FIXED = "not_fixed"  # the problem is still there
+    CAME_BACK = "came_back"  # it returned during the warranty
+    DAMAGED = "damaged"  # something else broke or went missing
+    OVERCHARGED = "overcharged"  # charged more than agreed
+    OTHER = "other"
+
+
+class DisputeStatus(StrEnum):
+    OPEN = "open"
+    RESOLVED = "resolved"  # an administrator decided (see DisputeOutcome)
+    WITHDRAWN = "withdrawn"  # the customer closed it
+
+
+class DisputeOutcome(StrEnum):
+    REDO = "redo"  # the technician repairs it again at no cost
+    REFUND = "refund"  # the job's amount is returned to the customer and leaves the technician's earnings
+    NO_ACTION = "no_action"  # the claim wasn't upheld
+
+
 class ReviewStatus(StrEnum):
     VISIBLE = "visible"
     FLAGGED = "flagged"
