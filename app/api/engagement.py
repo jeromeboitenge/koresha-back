@@ -31,6 +31,7 @@ from app.models import (
     TechnicianProfile,
     User,
 )
+from app.services import presence
 from app.services.core import (
     is_online,
     log_activity,
@@ -302,9 +303,27 @@ def list_messages(request: Request, conversation_id: str, user: CurrentUser, db:
         db.commit()
     rows = db.scalars(select(Message).where(Message.conversation_id == conv.id).order_by(Message.created_at.desc()).limit(limit)).all()
     return [
-        s.MessageOut(id=str(m.id), sender_id=str(m.sender_id), mine=m.sender_id == user.id, body=m.body, created_at=m.created_at)
+        s.MessageOut(
+            id=str(m.id), sender_id=str(m.sender_id), mine=m.sender_id == user.id, body=m.body, created_at=m.created_at, read_at=m.read_at
+        )
         for m in reversed(rows)
     ]
+
+
+@router.post("/conversations/{conversation_id}/typing", response_model=s.Ok)
+@limiter.limit("40/minute")
+def typing(request: Request, conversation_id: str, user: VerifiedUser, db: DB):
+    """The user is typing; the other person sees "typing…" for a few seconds."""
+    conv = _conversation_for(db, conversation_id, user)
+    if support_viewer(request) is None:
+        presence.mark_typing(conv.id, user.id)
+    return s.Ok(message="typing")
+
+
+@router.get("/conversations/{conversation_id}/presence", response_model=s.PresenceOut)
+def conversation_presence(conversation_id: str, user: CurrentUser, db: DB):
+    conv = _conversation_for(db, conversation_id, user)
+    return s.PresenceOut(other_typing=presence.others_typing(conv.id, user.id))
 
 
 @router.post("/conversations/{conversation_id}/messages", response_model=s.MessageOut, status_code=status.HTTP_201_CREATED)
@@ -316,6 +335,7 @@ def send_message(request: Request, conversation_id: str, data: s.MessageCreateIn
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Message cannot be empty")
     msg = Message(conversation_id=conv.id, sender_id=user.id, body=body)
     db.add(msg)
+    presence.stop_typing(conv.id, user.id)
     conv.last_message_at = utcnow()
     recipient = conv.technician_user_id if user.id == conv.customer_id else conv.customer_id
     # Collapse chat notifications: only notify if the recipient has no unread message notification
