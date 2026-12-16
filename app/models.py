@@ -513,6 +513,35 @@ class Payout(Base):
     __table_args__ = (CheckConstraint("amount_cents > 0", name="ck_payout_positive"),)
 
 
+class Payment(TimestampMixin, Base):
+    """A customer's Mobile Money payment for a repair (status: PaymentStatus, stored as text)."""
+
+    __tablename__ = "payments"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    number: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="RWF")
+    provider: Mapped[str] = mapped_column(String(20), nullable=False)
+    phone: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)
+    # The provider's id for this payment (MTN's X-Reference-Id), and why it failed if it did.
+    provider_reference: Mapped[str | None] = mapped_column(String(80), unique=True)
+    failure_reason: Mapped[str | None] = mapped_column(String(300))
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refund_reference: Mapped[str | None] = mapped_column(String(160))
+
+    request: Mapped[RepairRequest] = relationship(lazy="joined")
+
+    __table_args__ = (CheckConstraint("amount_cents > 0", name="ck_payment_positive"),)
+
+    @property
+    def code(self) -> str:
+        return f"PAY-{self.number}"
+
+
 # ----------------------------------------------------------------------- activity
 
 
