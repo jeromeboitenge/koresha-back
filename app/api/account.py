@@ -17,7 +17,7 @@ from app.services.verification import issue_code
 router = APIRouter(prefix="/users", tags=["account"])
 log = logging.getLogger("koresha.account")
 
-PREFERENCE_KEYS = {"requestUpdates", "messages", "reminders", "marketing", "twoFactor"}
+PREFERENCE_KEYS = {"requestUpdates", "messages", "reminders", "sms", "marketing", "twoFactor"}
 
 
 @router.patch("/me", response_model=s.UserOut)
