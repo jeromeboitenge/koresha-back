@@ -69,6 +69,14 @@ class DisputeOutcome(StrEnum):
     NO_ACTION = "no_action"  # the claim wasn't upheld
 
 
+class PaymentStatus(StrEnum):
+    PENDING = "pending"  # waiting for the customer to approve on their phone
+    SUCCEEDED = "succeeded"  # Koresha holds the money until the repair is confirmed
+    FAILED = "failed"  # declined, timed out or insufficient funds
+    REFUND_DUE = "refund_due"  # a dispute ended in a refund; an administrator sends it back
+    REFUNDED = "refunded"
+
+
 class ReviewStatus(StrEnum):
     VISIBLE = "visible"
     FLAGGED = "flagged"
