@@ -669,6 +669,7 @@ class AdminStatsOut(Schema):
     verified_technicians: int
     verified_share: float
     open_moderation: int
+    open_disputes: int = 0
     pending_payouts: int = 0
     gross_volume: float
     weekly_volume: list[SeriesPoint]
