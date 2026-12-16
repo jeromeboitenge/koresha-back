@@ -353,6 +353,35 @@ class RequestPhoto(Base):
     created_at: Mapped[datetime] = created_col()
 
 
+class Dispute(TimestampMixin, Base):
+    """A customer's complaint about a completed repair (before confirming it, or under warranty).
+
+    Stored as text columns (DisputeReason, DisputeStatus, DisputeOutcome). While open, the job's amount
+    stays out of the technician's available balance; an administrator decides the outcome.
+    """
+
+    __tablename__ = "disputes"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    number: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open", index=True)
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    technician_response: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    technician_responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolution_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    resolved_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    request: Mapped[RepairRequest] = relationship(lazy="joined")
+
+    @property
+    def code(self) -> str:
+        return f"DSP-{self.number}"
+
+
 class Appointment(TimestampMixin, Base):
     __tablename__ = "appointments"
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
