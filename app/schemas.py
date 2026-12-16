@@ -12,6 +12,9 @@ from pydantic.alias_generators import to_camel
 from app.core.enums import (
     AccountStatus,
     AppointmentStatus,
+    DisputeOutcome,
+    DisputeReason,
+    DisputeStatus,
     NotificationKind,
     PayoutStatus,
     QuoteStatus,
@@ -290,6 +293,41 @@ class RequestUpdateOut(Schema):
     created_at: datetime
 
 
+class DisputeIn(Schema):
+    reason: DisputeReason
+    description: str = Field(min_length=10, max_length=2000)
+
+
+class DisputeResponseIn(Schema):
+    text: str = Field(min_length=5, max_length=2000)
+
+
+class DisputeResolveIn(Schema):
+    outcome: DisputeOutcome
+    note: str = Field(min_length=5, max_length=2000)
+
+
+class DisputeOut(Schema):
+    id: str
+    code: str
+    request_id: str
+    request_code: str
+    device: str
+    service: str
+    amount: float
+    customer_name: str
+    technician_name: str
+    reason: DisputeReason
+    description: str
+    status: DisputeStatus
+    outcome: DisputeOutcome | None = None
+    technician_response: str
+    technician_responded_at: datetime | None = None
+    resolution_note: str
+    resolved_at: datetime | None = None
+    created_at: datetime
+
+
 class RequestPhotoOut(Schema):
     id: str
     url: str
@@ -367,6 +405,9 @@ class RequestOut(Schema):
     quote: QuoteOut | None = None
     warranty_until: datetime | None = None
     photos: list[RequestPhotoOut] = []
+    # The latest dispute on this repair, and whether the customer may open one now.
+    dispute: DisputeOut | None = None
+    can_dispute: bool = False
 
 
 class RequestStatusIn(Schema):
