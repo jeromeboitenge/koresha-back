@@ -30,6 +30,7 @@ from app.models import (
     Conversation,
     Dispute,
     Notification,
+    Payment,
     RepairRequest,
     Review,
     ServiceCategory,
@@ -332,7 +333,11 @@ def requests_out(db: Session, reqs: list[RepairRequest], viewer: User) -> list[s
     if ids:
         for d in db.scalars(select(Dispute).where(Dispute.request_id.in_(ids)).order_by(Dispute.created_at, Dispute.number)).unique():
             latest[d.request_id] = d
-    return [_request_out(r, viewer, r.id in reviewed, conversations.get(r.id), latest.get(r.id)) for r in reqs]
+    payments: dict[uuid.UUID, Payment] = {}
+    if ids:
+        for p in db.scalars(select(Payment).where(Payment.request_id.in_(ids)).order_by(Payment.created_at, Payment.number)).unique():
+            payments[p.request_id] = p
+    return [_request_out(r, viewer, r.id in reviewed, conversations.get(r.id), latest.get(r.id), payments.get(r.id)) for r in reqs]
 
 
 def request_out(db: Session, req: RepairRequest, viewer: User) -> s.RequestOut:
@@ -349,6 +354,29 @@ def can_open_dispute(req: RepairRequest, latest: Dispute | None) -> bool:
         return True
     until = req.warranty_until
     return until is not None and utcnow() < aware(until)
+
+
+def payment_out(p: Payment) -> s.PaymentOut:
+    req = p.request
+    return s.PaymentOut(
+        id=str(p.id),
+        code=p.code,
+        request_id=str(req.id),
+        request_code=req.code,
+        device=req.device,
+        customer_name=req.customer.name,
+        technician_name=req.technician.user.name,
+        amount=dollars(p.amount_cents),
+        currency=p.currency,
+        provider=p.provider,
+        phone=p.phone[:4] + "•" * max(len(p.phone) - 7, 0) + p.phone[-3:],
+        status=p.status,
+        failure_reason=p.failure_reason,
+        paid_at=p.paid_at,
+        refunded_at=p.refunded_at,
+        refund_reference=p.refund_reference,
+        created_at=p.created_at,
+    )
 
 
 def dispute_out(d: Dispute) -> s.DisputeOut:
@@ -376,7 +404,12 @@ def dispute_out(d: Dispute) -> s.DisputeOut:
 
 
 def _request_out(
-    req: RepairRequest, viewer: User, has_review: bool, conversation_id: uuid.UUID | None, dispute: Dispute | None = None
+    req: RepairRequest,
+    viewer: User,
+    has_review: bool,
+    conversation_id: uuid.UUID | None,
+    dispute: Dispute | None = None,
+    payment: Payment | None = None,
 ) -> s.RequestOut:
     # Contact details are only shared with the assigned technician once the job is accepted.
     show_contact = (
@@ -424,6 +457,7 @@ def _request_out(
         ],
         dispute=dispute_out(dispute) if dispute else None,
         can_dispute=viewer.id == req.customer_id and can_open_dispute(req, dispute),
+        payment=payment_out(payment) if payment else None,
     )
 
 
