@@ -7,6 +7,7 @@ from app.core.deps import DB, CurrentUser, VerifiedCustomer, parse_uuid
 from app.core.enums import (
     AccountStatus,
     ActivityTone,
+    DisputeStatus,
     NotificationKind,
     QuoteStatus,
     RequestStatus,
@@ -16,6 +17,7 @@ from app.core.ratelimit import limiter
 from app.core.security import aware, utcnow
 from app.models import (
     Conversation,
+    Dispute,
     Message,
     RepairRequest,
     RequestPhoto,
@@ -445,6 +447,8 @@ def confirm_completion(request_id: str, user: VerifiedCustomer, db: DB):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
     if req.status != RequestStatus.COMPLETED:
         raise HTTPException(status.HTTP_409_CONFLICT, "You can confirm a repair once the technician marks it complete")
+    if db.scalar(select(Dispute.id).where(Dispute.request_id == req.id, Dispute.status == DisputeStatus.OPEN)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Withdraw your problem report first, or wait for Koresha's decision")
     if req.confirmed_at is None:
         req.confirmed_at = utcnow()
         db.add(RequestUpdate(request_id=req.id, author_id=user.id, text="You confirmed the repair is complete."))
