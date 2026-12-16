@@ -40,6 +40,15 @@ class AppointmentStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class QuoteStatus(StrEnum):
+    """A technician's price proposal, stored as text on the request."""
+
+    PENDING = "pending"  # waiting for the customer
+    ACCEPTED = "accepted"
+    DECLINED = "declined"
+    EXPIRED = "expired"  # the job finished or was cancelled before the customer answered
+
+
 class ReviewStatus(StrEnum):
     VISIBLE = "visible"
     FLAGGED = "flagged"
