@@ -369,4 +369,18 @@ def _request_out(req: RepairRequest, viewer: User, has_review: bool, conversatio
         has_review=has_review,
         conversation_id=str(conversation_id) if conversation_id else None,
         updates=[s.RequestUpdateOut(id=str(u.id), text=u.text, created_at=u.created_at) for u in req.updates],
+        quote=quote_out(req),
+        warranty_until=req.warranty_until,
+    )
+
+
+def quote_out(req: RepairRequest) -> s.QuoteOut | None:
+    if req.quote_cents is None or req.quote_status is None or req.quote_sent_at is None:
+        return None
+    return s.QuoteOut(
+        amount=dollars(req.quote_cents),
+        note=req.quote_note,
+        status=req.quote_status,
+        sent_at=req.quote_sent_at,
+        responded_at=req.quote_responded_at,
     )
