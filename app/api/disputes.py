@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from sqlalchemy import select
 
 from app import schemas as s
+from app.api.payments import mark_refund_due
 from app.api.requests import load_request
 from app.core.deps import DB, AdminUser, CurrentUser, VerifiedCustomer, parse_uuid
 from app.core.enums import (
@@ -168,6 +169,8 @@ def resolve(dispute_id: str, data: s.DisputeResolveIn, admin: AdminUser, db: DB)
     dispute.resolved_by_id = admin.id
     dispute.resolved_at = utcnow()
     decision = OUTCOME_TEXT[data.outcome]
+    if data.outcome == DisputeOutcome.REFUND:
+        mark_refund_due(db, req)
     db.add(RequestUpdate(request_id=req.id, author_id=admin.id, text=f"Koresha resolved {dispute.code}: {decision}"))
     for user_id, link in (
         (req.customer_id, "/customer/dashboard?section=requests"),
