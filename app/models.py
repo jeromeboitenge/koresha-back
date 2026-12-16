@@ -204,6 +204,8 @@ class TechnicianProfile(TimestampMixin, Base):
     available_today: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     instant_booking: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     next_available: Mapped[str] = mapped_column(String(80), nullable=False, default="Tomorrow")
+    # {"mon": ["08:00", "18:00"], ..., "sun": null} in Rwanda time; null uses the default hours.
+    working_hours: Mapped[dict | None] = mapped_column(JSON)
     rating_average: Mapped[float] = mapped_column(Numeric(3, 2), nullable=False, default=0)
     review_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     completed_jobs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
