@@ -1,4 +1,5 @@
-"""Profile photo validation and storage (Cloudinary, or inline data URLs when not configured)."""
+"""Photo validation and storage (Cloudinary, or inline data URLs when not configured): profile photos
+and photos attached to repair requests."""
 
 from __future__ import annotations
 
@@ -73,6 +74,16 @@ def _cloudinary_credentials() -> tuple[str, str, str] | None:
 
 def store_profile_photo(user_id: str, photo: Photo) -> str:
     """Store the photo and return the URL to save on the user. One image per user, overwritten on change."""
+    # Serve a square, face-centred 400px version: small and consistent everywhere it appears.
+    return _store(photo, "koresha/profiles", user_id, "c_fill,g_face,w_400,h_400,q_auto,f_auto")
+
+
+def store_request_photo(request_id: str, photo_id: str, photo: Photo) -> str:
+    """Store a photo of the device being repaired; served at most 1600px wide."""
+    return _store(photo, f"koresha/requests/{request_id}", photo_id, "c_limit,w_1600,h_1600,q_auto,f_auto")
+
+
+def _store(photo: Photo, folder: str, public_id: str, transformation: str) -> str:
     credentials = _cloudinary_credentials()
     if credentials is None:
         if get_settings().is_production:
@@ -81,8 +92,8 @@ def store_profile_photo(user_id: str, photo: Photo) -> str:
 
     api_key, api_secret, cloud_name = credentials
     params = {
-        "folder": "koresha/profiles",
-        "public_id": user_id,
+        "folder": folder,
+        "public_id": public_id,
         "overwrite": "true",
         "invalidate": "true",
         "timestamp": str(int(time.time())),
@@ -101,7 +112,7 @@ def store_profile_photo(user_id: str, photo: Photo) -> str:
             result = json.loads(response.read())
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode(errors="replace")[:300]
-        log.error("Cloudinary rejected upload for %s: %s %s", user_id, exc.code, detail)
+        log.error("Cloudinary rejected upload for %s/%s: %s %s", folder, public_id, exc.code, detail)
         raise MediaUploadError(f"Cloudinary answered {exc.code}") from exc
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         log.error("Cloudinary upload failed: %s", exc)
@@ -110,5 +121,4 @@ def store_profile_photo(user_id: str, photo: Photo) -> str:
     url = result.get("secure_url")
     if not url:
         raise MediaUploadError("Cloudinary did not return an image URL")
-    # Serve a square, face-centred 400px version: small and consistent everywhere it appears.
-    return url.replace("/image/upload/", "/image/upload/c_fill,g_face,w_400,h_400,q_auto,f_auto/", 1)
+    return url.replace("/image/upload/", f"/image/upload/{transformation}/", 1)
