@@ -38,6 +38,7 @@ from app.models import (
     User,
 )
 from app.services import currency
+from app.services.availability import working_hours
 from app.services.notify_email import PendingEmail, queue_email
 from app.services.push import PendingPush, queue_push
 from app.services.samples import bookable, is_sample
@@ -299,6 +300,7 @@ def technician_detail(db: Session, tech: TechnicianProfile, review_limit: int = 
         rating_breakdown=rating_breakdown(db, tech.id),
         member_since=tech.user.created_at,
         warranty_days=tech.warranty_days,
+        working_hours=working_hours(tech),
         reviews=[review_out(r) for r in reviews],
     )
 
