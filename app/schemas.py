@@ -290,6 +290,13 @@ class RequestUpdateOut(Schema):
     created_at: datetime
 
 
+class RequestPhotoOut(Schema):
+    id: str
+    url: str
+    by_technician: bool
+    created_at: datetime
+
+
 class QuoteOut(Schema):
     amount: float
     note: str
@@ -359,6 +366,7 @@ class RequestOut(Schema):
     updates: list[RequestUpdateOut]
     quote: QuoteOut | None = None
     warranty_until: datetime | None = None
+    photos: list[RequestPhotoOut] = []
 
 
 class RequestStatusIn(Schema):
