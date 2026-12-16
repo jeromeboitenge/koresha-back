@@ -11,6 +11,7 @@ from app.core.deps import DB
 from app.core.enums import AccountStatus, RequestStatus, VerificationStatus
 from app.core.security import aware
 from app.models import RepairRequest, ServiceCategory, TechnicianProfile, User
+from app.services.availability import availability
 from app.services.core import category_out, technician_card, technician_detail
 from app.services.geo import distance_km
 from app.services.samples import sample_email_clause, samples_are_live
@@ -139,6 +140,15 @@ def get_technician(slug: str, db: DB):
     if tech is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
     return technician_detail(db, tech)
+
+
+@router.get("/technicians/{slug}/availability", response_model=list[s.AvailabilityDayOut])
+def technician_availability(slug: str, db: DB, days: int = Query(default=7, ge=1, le=14)):
+    """Bookable hourly slots for the next days, in Rwanda time. Taken and past slots are marked unavailable."""
+    tech = db.scalar(_listed().where(TechnicianProfile.slug == slug))
+    if tech is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
+    return availability(db, tech, days)
 
 
 @router.get("/stats", response_model=s.PlatformStatsOut)
