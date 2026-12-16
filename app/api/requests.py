@@ -18,6 +18,7 @@ from app.models import (
     Conversation,
     Message,
     RepairRequest,
+    RequestPhoto,
     RequestUpdate,
     Review,
     TechnicianProfile,
@@ -36,6 +37,7 @@ from app.services.core import (
     review_out,
     with_unique_number,
 )
+from app.services.media import MediaUploadError, parse_photo, store_request_photo
 from app.services.reminders import format_when, is_urgent, request_details
 from app.services.samples import ensure_bookable
 
@@ -53,6 +55,7 @@ CUSTOMER_TRANSITIONS = {
 }
 FINISHED = (RequestStatus.COMPLETED, RequestStatus.CANCELLED, RequestStatus.DECLINED)
 QUOTABLE = (RequestStatus.PENDING, RequestStatus.ACCEPTED, RequestStatus.IN_PROGRESS)
+MAX_PHOTOS = 8
 STATUS_STEP = {RequestStatus.ACCEPTED: 1, RequestStatus.IN_PROGRESS: 2, RequestStatus.COMPLETED: 5}
 STATUS_TEXT = {
     RequestStatus.ACCEPTED: "accepted your request",
@@ -298,6 +301,49 @@ def post_progress(request_id: str, data: s.RequestProgressIn, user: CurrentUser,
         data.text,
         "/customer/dashboard?section=requests",
     )
+    db.commit()
+    db.refresh(req)
+    return request_out(db, req, user)
+
+
+@router.post("/{request_id}/photos", response_model=s.RequestOut, status_code=status.HTTP_201_CREATED)
+@limiter.limit("30/hour")
+def add_photo(request: Request, request_id: str, data: s.PhotoIn, user: CurrentUser, db: DB):
+    """The customer or the technician adds a photo of the device (what's broken, then the repair)."""
+    req = load_request(db, request_id, user)
+    is_customer = req.customer_id == user.id
+    if not is_customer and req.technician.user_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the customer and the technician can add photos")
+    if req.status in (RequestStatus.CANCELLED, RequestStatus.DECLINED):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Photos can't be added to a closed request")
+    if len(req.photos) >= MAX_PHOTOS:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"A request can have up to {MAX_PHOTOS} photos")
+    photo = parse_photo(data.image)
+    record = RequestPhoto(request_id=req.id, author_id=user.id, url="")
+    db.add(record)
+    db.flush()
+    try:
+        record.url = store_request_photo(str(req.id), str(record.id), photo)
+    except MediaUploadError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "We couldn't save the photo right now. Try again shortly.") from exc
+    other = req.technician.user_id if is_customer else req.customer_id
+    link = "/technician/dashboard?section=jobs" if is_customer else "/customer/dashboard?section=requests"
+    title = f"{user.first_name} added a photo to {req.code}"
+    notify(db, other, NotificationKind.REQUEST, title, f"{req.device} · {req.service_name}", link)
+    db.commit()
+    db.refresh(req)
+    return request_out(db, req, user)
+
+
+@router.delete("/{request_id}/photos/{photo_id}", response_model=s.RequestOut)
+def delete_photo(request_id: str, photo_id: str, user: CurrentUser, db: DB):
+    req = load_request(db, request_id, user)
+    photo = db.get(RequestPhoto, parse_uuid(photo_id, "Photo"))
+    if photo is None or photo.request_id != req.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Photo not found")
+    if photo.author_id != user.id and user.role != UserRole.ADMIN:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You can only remove your own photos")
+    db.delete(photo)
     db.commit()
     db.refresh(req)
     return request_out(db, req, user)
