@@ -12,7 +12,7 @@ from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import account, admin, auth, engagement, internal, public, requests, technician
+from app.api import account, admin, auth, disputes, engagement, internal, public, requests, technician
 from app.core.config import get_settings
 from app.core.db import SessionLocal, engine
 from app.core.ratelimit import limiter
@@ -141,6 +141,7 @@ for router in (
     account.router,
     public.router,
     requests.router,
+    disputes.router,
     engagement.router,
     technician.router,
     admin.router,
