@@ -18,7 +18,7 @@ from app.core.enums import (
     UserRole,
 )
 from app.core.ratelimit import limiter
-from app.core.security import aware, utcnow
+from app.core.security import as_utc, aware, utcnow
 from app.models import (
     Appointment,
     Conversation,
@@ -109,7 +109,7 @@ def create_appointment(request_id: str, data: s.AppointmentCreateIn, user: Verif
     appt = Appointment(
         request_id=req.id,
         title=data.title,
-        starts_at=data.starts_at,
+        starts_at=as_utc(data.starts_at),
         duration_minutes=data.duration_minutes,
         location=data.location,
         mode=data.mode or req.service_mode,
@@ -155,7 +155,7 @@ def update_appointment(appointment_id: str, data: s.AppointmentUpdateIn, user: C
         _check_slot(db, req, starts, duration, exclude=appt.id)
         if data.starts_at is not None and aware(data.starts_at) != aware(appt.starts_at):
             appt.reminder_sent_at = None  # new time, new reminder
-        appt.starts_at, appt.duration_minutes = starts, duration
+        appt.starts_at, appt.duration_minutes = as_utc(starts), duration
         change = f"rescheduled to {aware(starts).strftime('%a, %b %d at %H:%M UTC')}"
     else:
         change = ""
