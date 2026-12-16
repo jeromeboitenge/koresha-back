@@ -309,6 +309,7 @@ class RepairRequest(TimestampMixin, Base):
     customer: Mapped[User] = relationship(foreign_keys=[customer_id], lazy="joined")
     technician: Mapped[TechnicianProfile] = relationship(foreign_keys=[technician_id], lazy="joined")
     updates: Mapped[list[RequestUpdate]] = relationship(order_by="desc(RequestUpdate.created_at)", cascade="all, delete-orphan")
+    photos: Mapped[list[RequestPhoto]] = relationship(order_by="RequestPhoto.created_at", cascade="all, delete-orphan", lazy="selectin")
 
     @property
     def code(self) -> str:
@@ -338,6 +339,17 @@ class RequestUpdate(Base):
     author_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
     text: Mapped[str] = mapped_column(String(1000), nullable=False)
     status: Mapped[RequestStatus | None] = mapped_column(enum_type(RequestStatus, "update_status"))
+    created_at: Mapped[datetime] = created_col()
+
+
+class RequestPhoto(Base):
+    """A photo of the device: the customer's when asking for help, the technician's during the repair."""
+
+    __tablename__ = "request_photos"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="CASCADE"), nullable=False, index=True)
+    author_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    url: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = created_col()
 
 
