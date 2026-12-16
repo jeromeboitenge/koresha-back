@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import (
     JSON,
@@ -296,6 +296,15 @@ class RepairRequest(TimestampMixin, Base):
     # The customer confirmed the finished repair (or it was confirmed automatically after a few days).
     # Only confirmed jobs count towards the technician's withdrawable balance.
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A price the technician proposes after looking at the device (QuoteStatus). Once the customer
+    # accepts it, it becomes the price of the job (estimate_cents).
+    quote_cents: Mapped[int | None] = mapped_column(Integer)
+    quote_note: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    quote_status: Mapped[str | None] = mapped_column(String(16))
+    quote_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    quote_responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The technician's warranty when the job was completed, so later profile changes don't alter it.
+    warranty_days: Mapped[int | None] = mapped_column(Integer)
 
     customer: Mapped[User] = relationship(foreign_keys=[customer_id], lazy="joined")
     technician: Mapped[TechnicianProfile] = relationship(foreign_keys=[technician_id], lazy="joined")
@@ -304,6 +313,16 @@ class RepairRequest(TimestampMixin, Base):
     @property
     def code(self) -> str:
         return f"REQ-{self.number}"
+
+    @property
+    def receipt_number(self) -> str:
+        return f"RCT-{self.number}"
+
+    @property
+    def warranty_until(self) -> datetime | None:
+        if self.completed_at is None or not self.warranty_days:
+            return None
+        return self.completed_at + timedelta(days=self.warranty_days)
 
     __table_args__ = (
         Index("ix_requests_customer_created", "customer_id", "created_at"),
