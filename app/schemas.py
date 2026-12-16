@@ -14,6 +14,7 @@ from app.core.enums import (
     AppointmentStatus,
     NotificationKind,
     PayoutStatus,
+    QuoteStatus,
     RequestStatus,
     ReviewStatus,
     ServiceMode,
@@ -289,6 +290,45 @@ class RequestUpdateOut(Schema):
     created_at: datetime
 
 
+class QuoteOut(Schema):
+    amount: float
+    note: str
+    status: QuoteStatus
+    sent_at: datetime
+    responded_at: datetime | None = None
+
+
+class QuoteIn(Schema):
+    amount: float = Field(gt=0, le=100_000_000)
+    note: str = Field(default="", max_length=500)
+
+
+class QuoteResponseIn(Schema):
+    accept: bool
+
+
+class ReceiptOut(Schema):
+    number: str
+    request_code: str
+    issued_at: datetime
+    currency: str
+    amount: float
+    service: str
+    device: str
+    mode: ServiceMode
+    location: str
+    customer_name: str
+    customer_email: str
+    technician_name: str
+    business_name: str | None
+    technician_city: str | None
+    accepted_at: datetime | None
+    completed_at: datetime
+    confirmed_at: datetime | None
+    warranty_days: int
+    warranty_until: datetime | None
+
+
 class RequestOut(Schema):
     id: str
     code: str
@@ -317,6 +357,8 @@ class RequestOut(Schema):
     has_review: bool
     conversation_id: str | None
     updates: list[RequestUpdateOut]
+    quote: QuoteOut | None = None
+    warranty_until: datetime | None = None
 
 
 class RequestStatusIn(Schema):
