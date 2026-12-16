@@ -8,6 +8,7 @@ from app.core.enums import (
     AccountStatus,
     ActivityTone,
     NotificationKind,
+    QuoteStatus,
     RequestStatus,
     UserRole,
 )
@@ -23,8 +24,10 @@ from app.models import (
     TechnicianService,
     User,
 )
+from app.services import currency
 from app.services.core import (
     cents,
+    dollars,
     log_activity,
     notify,
     recalculate_rating,
@@ -48,6 +51,8 @@ CUSTOMER_TRANSITIONS = {
     RequestStatus.PENDING: {RequestStatus.CANCELLED},
     RequestStatus.ACCEPTED: {RequestStatus.CANCELLED},
 }
+FINISHED = (RequestStatus.COMPLETED, RequestStatus.CANCELLED, RequestStatus.DECLINED)
+QUOTABLE = (RequestStatus.PENDING, RequestStatus.ACCEPTED, RequestStatus.IN_PROGRESS)
 STATUS_STEP = {RequestStatus.ACCEPTED: 1, RequestStatus.IN_PROGRESS: 2, RequestStatus.COMPLETED: 5}
 STATUS_TEXT = {
     RequestStatus.ACCEPTED: "accepted your request",
@@ -217,9 +222,12 @@ def change_status(request_id: str, data: s.RequestStatusIn, user: CurrentUser, d
             req.estimate_cents = cents(data.estimate)
     elif data.status == RequestStatus.COMPLETED:
         req.completed_at = now
+        req.warranty_days = req.technician.warranty_days
         req.technician.completed_jobs += 1
     elif data.status == RequestStatus.CANCELLED:
         req.cancelled_at = now
+    if data.status in FINISHED and req.quote_status == QuoteStatus.PENDING:
+        req.quote_status = QuoteStatus.EXPIRED
 
     actor = "You" if is_customer else user.name
     text = data.note or f"{actor} {STATUS_TEXT[data.status]}."
@@ -293,6 +301,94 @@ def post_progress(request_id: str, data: s.RequestProgressIn, user: CurrentUser,
     db.commit()
     db.refresh(req)
     return request_out(db, req, user)
+
+
+@router.post("/{request_id}/quote", response_model=s.RequestOut)
+def send_quote(request_id: str, data: s.QuoteIn, user: CurrentUser, db: DB):
+    """The technician proposes a price. It replaces the job's price only once the customer accepts it."""
+    req = load_request(db, request_id, user)
+    if req.technician.user_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the assigned technician can send a quote")
+    if req.status not in QUOTABLE:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Quotes can only be sent on open repairs")
+    req.quote_cents = cents(data.amount)
+    req.quote_note = data.note.strip()
+    req.quote_status = QuoteStatus.PENDING
+    req.quote_sent_at = utcnow()
+    req.quote_responded_at = None
+    price = currency.money_label(req.quote_cents)
+    db.add(RequestUpdate(request_id=req.id, author_id=user.id, text=f"{user.first_name} sent a quote: {price}."))
+    notify(
+        db,
+        req.customer_id,
+        NotificationKind.REQUEST,
+        f"Quote from {user.first_name}: {price}",
+        f"{req.device} · {req.service_name}. Accept or decline it in your dashboard.",
+        "/customer/dashboard?section=requests",
+        email=True,
+        details=((("Price", price),) + ((("Note", req.quote_note),) if req.quote_note else ())),
+    )
+    db.commit()
+    db.refresh(req)
+    return request_out(db, req, user)
+
+
+@router.post("/{request_id}/quote/respond", response_model=s.RequestOut)
+def respond_to_quote(request_id: str, data: s.QuoteResponseIn, user: VerifiedCustomer, db: DB):
+    req = load_request(db, request_id, user)
+    if req.customer_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
+    if req.quote_status != QuoteStatus.PENDING or req.quote_cents is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "There is no quote waiting for your answer")
+    if req.status not in QUOTABLE:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This repair is no longer open")
+    price = currency.money_label(req.quote_cents)
+    req.quote_status = QuoteStatus.ACCEPTED if data.accept else QuoteStatus.DECLINED
+    req.quote_responded_at = utcnow()
+    if data.accept:
+        req.estimate_cents = req.quote_cents
+    verb = "accepted" if data.accept else "declined"
+    db.add(RequestUpdate(request_id=req.id, author_id=user.id, text=f"You {verb} the quote of {price}."))
+    notify(
+        db,
+        req.technician.user_id,
+        NotificationKind.REQUEST,
+        f"{user.first_name} {verb} your quote",
+        f"{req.code} · {req.device} · {price}",
+        "/technician/dashboard?section=jobs",
+    )
+    db.commit()
+    db.refresh(req)
+    return request_out(db, req, user)
+
+
+@router.get("/{request_id}/receipt", response_model=s.ReceiptOut)
+def receipt(request_id: str, user: CurrentUser, db: DB):
+    req = load_request(db, request_id, user)
+    if req.status != RequestStatus.COMPLETED or req.completed_at is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "A receipt is available once the repair is completed")
+    tech = req.technician
+    return s.ReceiptOut(
+        number=req.receipt_number,
+        request_code=req.code,
+        issued_at=req.confirmed_at or req.completed_at,
+        currency=currency.CURRENCY,
+        amount=dollars(req.estimate_cents),
+        service=req.service_name,
+        device=req.device,
+        mode=req.service_mode,
+        location=req.location,
+        customer_name=req.contact_name or req.customer.name,
+        customer_email=req.customer.email,
+        technician_name=tech.user.name,
+        business_name=tech.business_name,
+        technician_city=tech.user.city,
+        accepted_at=req.accepted_at,
+        completed_at=req.completed_at,
+        confirmed_at=req.confirmed_at,
+        warranty_days=req.warranty_days or 0,
+        warranty_until=req.warranty_until,
+    )
 
 
 @router.post("/{request_id}/confirm", response_model=s.RequestOut)
