@@ -8,9 +8,9 @@ from sqlalchemy import func, select
 from app import schemas as s
 from app.core.config import get_settings
 from app.core.deps import DB, CurrentTechnician, parse_uuid
-from app.core.enums import NotificationKind, PayoutStatus, RequestStatus
+from app.core.enums import DisputeOutcome, DisputeStatus, NotificationKind, PayoutStatus, RequestStatus
 from app.core.security import aware, utcnow
-from app.models import Payout, RepairRequest, TechnicianProfile, TechnicianService
+from app.models import Dispute, Payout, RepairRequest, TechnicianProfile, TechnicianService
 from app.services.accounts import check_categories
 from app.services.core import (
     announce_if_onboarded,
@@ -182,14 +182,21 @@ def is_settled(completed_at, confirmed_at, now) -> bool:
 
 
 def _earnings(db: DB, tech: TechnicianProfile) -> s.EarningsOut:
-    completed = db.execute(
-        select(RepairRequest.completed_at, RepairRequest.confirmed_at, RepairRequest.estimate_cents).where(
+    rows = db.execute(
+        select(RepairRequest.id, RepairRequest.completed_at, RepairRequest.confirmed_at, RepairRequest.estimate_cents).where(
             RepairRequest.technician_id == tech.id, RepairRequest.status == RequestStatus.COMPLETED, RepairRequest.completed_at.is_not(None)
         )
     ).all()
+    # Refunded jobs don't count; jobs under an open dispute are held until an administrator decides.
+    disputes = db.execute(
+        select(Dispute.request_id, Dispute.status, Dispute.outcome).where(Dispute.request_id.in_([r.id for r in rows]))
+    ).all()
+    refunded = {d.request_id for d in disputes if d.outcome == DisputeOutcome.REFUND}
+    held = {d.request_id for d in disputes if d.status == DisputeStatus.OPEN}
+    kept = [r for r in rows if r.id not in refunded]
     now = utcnow()
-    jobs = [(aware(at), _net(amount)) for at, _, amount in completed]
-    settled = sum(_net(amount) for at, confirmed, amount in completed if is_settled(at, confirmed, now))
+    jobs = [(aware(r.completed_at), _net(r.estimate_cents)) for r in kept]
+    settled = sum(_net(r.estimate_cents) for r in kept if r.id not in held and is_settled(r.completed_at, r.confirmed_at, now))
 
     monthly = []
     for back in range(5, -1, -1):
