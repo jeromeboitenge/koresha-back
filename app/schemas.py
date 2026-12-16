@@ -17,6 +17,7 @@ from app.core.enums import (
     DisputeReason,
     DisputeStatus,
     NotificationKind,
+    PaymentStatus,
     PayoutStatus,
     QuoteStatus,
     RequestStatus,
@@ -347,6 +348,40 @@ class DisputeOut(Schema):
     created_at: datetime
 
 
+class PaymentsConfigOut(Schema):
+    enabled: bool
+    provider: str
+    label: str
+
+
+class PaymentIn(Schema):
+    phone: str = Field(min_length=9, max_length=20)
+
+
+class PaymentRefundIn(Schema):
+    reference: str = Field(min_length=3, max_length=160)
+
+
+class PaymentOut(Schema):
+    id: str
+    code: str
+    request_id: str
+    request_code: str
+    device: str
+    customer_name: str
+    technician_name: str
+    amount: float
+    currency: str
+    provider: str
+    phone: str  # masked, e.g. 2507•••••567
+    status: PaymentStatus
+    failure_reason: str | None = None
+    paid_at: datetime | None = None
+    refunded_at: datetime | None = None
+    refund_reference: str | None = None
+    created_at: datetime
+
+
 class RequestPhotoOut(Schema):
     id: str
     url: str
@@ -427,6 +462,8 @@ class RequestOut(Schema):
     # The latest dispute on this repair, and whether the customer may open one now.
     dispute: DisputeOut | None = None
     can_dispute: bool = False
+    # The latest Mobile Money payment for this repair, if any.
+    payment: PaymentOut | None = None
 
 
 class RequestStatusIn(Schema):
