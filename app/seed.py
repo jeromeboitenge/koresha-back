@@ -1218,6 +1218,9 @@ class Seeder:
         self.db.flush()
         for profile in self.techs.values():
             recalculate_rating(self.db, profile)
+        # Completed demo repairs carry the warranty their technician offered, like real ones.
+        for req in self.db.scalars(select(RepairRequest).where(RepairRequest.status == RequestStatus.COMPLETED)):
+            req.warranty_days = req.technician.warranty_days
         localize_to_rwanda(self.db)
         # The fixtures are priced in US dollars; store them in Rwandan francs like migration 0005.
         self.db.flush()
