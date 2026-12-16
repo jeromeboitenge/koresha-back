@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date as Date
 from datetime import datetime
 from typing import Annotated, Generic, Literal, TypeVar
 
@@ -251,7 +252,25 @@ class TechnicianCardOut(Schema):
     bookable: bool = True
 
 
+class WorkingHoursIn(Schema):
+    # Weekday ("mon"…"sun") → ["08:00", "18:00"], or null when closed.
+    hours: dict[str, list[str] | None]
+
+
+class SlotOut(Schema):
+    starts_at: datetime
+    time: str
+    available: bool
+
+
+class AvailabilityDayOut(Schema):
+    date: Date
+    open: bool
+    slots: list[SlotOut]
+
+
 class TechnicianDetailOut(TechnicianCardOut):
+    working_hours: dict[str, list[str] | None] = {}
     latitude: float | None = None
     longitude: float | None = None
     bio: str
