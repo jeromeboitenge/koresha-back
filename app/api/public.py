@@ -1,4 +1,3 @@
-import math
 from statistics import median
 from typing import Literal
 
@@ -14,6 +13,7 @@ from app.models import RepairRequest, ServiceCategory, TechnicianProfile, User
 from app.services.availability import availability
 from app.services.core import category_out, technician_card, technician_detail
 from app.services.geo import distance_km
+from app.services.ranking import marketplace_mean, recommended_score, trusted_rating
 from app.services.samples import sample_email_clause, samples_are_live
 
 router = APIRouter(tags=["marketplace"])
@@ -118,7 +118,9 @@ def list_technicians(
         # Technicians who pinned their workshop come first, closest first; the rest keep their order.
         cards.sort(key=lambda c: (c.distance_km is None, c.distance_km or 0))
     elif sort == "rating":
-        cards.sort(key=lambda c: (c.rating, c.review_count), reverse=True)
+        # A trusted rating, so one 5-star review doesn't outrank dozens of good ones.
+        mean = marketplace_mean(cards)
+        cards.sort(key=lambda c: (trusted_rating(c.rating, c.review_count, mean), c.review_count), reverse=True)
     elif sort == "reviews":
         cards.sort(key=lambda c: c.review_count, reverse=True)
     elif sort == "experience":
@@ -126,10 +128,8 @@ def list_technicians(
     elif sort == "price-low":
         cards.sort(key=lambda c: c.starting_price)
     else:
-        cards.sort(
-            key=lambda c: (2 if c.verified else 0) + (1 if c.available_today else 0) + c.rating + math.log10(c.review_count + 1) / 2,
-            reverse=True,
-        )
+        mean = marketplace_mean(cards)
+        cards.sort(key=lambda c: recommended_score(c, mean), reverse=True)
     cards.sort(key=lambda c: c.sample)  # stable: real technicians first, each group in the chosen order
     return s.Page(items=cards[offset : offset + limit], total=len(cards), limit=limit, offset=offset)
 
