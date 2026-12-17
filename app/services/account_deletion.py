@@ -22,6 +22,7 @@ from app.models import (
     PushToken,
     RepairRequest,
     RequestPhoto,
+    Review,
     SavedTechnician,
     TechnicianProfile,
     User,
@@ -73,6 +74,8 @@ def delete_account(db: Session, user: User) -> None:
         (RequestPhoto, RequestPhoto.author_id),
     ):
         db.execute(delete(model).where(column == user.id))
+    # Photos they added to their reviews (the review text stays, as "Deleted user").
+    db.execute(update(Review).where(Review.customer_id == user.id).values(photos=[]))
     if tech:
         db.execute(delete(SavedTechnician).where(SavedTechnician.technician_id == tech.id))
         tech.bio = ""
