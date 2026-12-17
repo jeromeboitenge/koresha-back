@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date as Date
 from datetime import datetime
 from typing import Annotated, Generic, Literal, TypeVar
 
@@ -12,8 +13,13 @@ from pydantic.alias_generators import to_camel
 from app.core.enums import (
     AccountStatus,
     AppointmentStatus,
+    DisputeOutcome,
+    DisputeReason,
+    DisputeStatus,
     NotificationKind,
+    PaymentStatus,
     PayoutStatus,
+    QuoteStatus,
     RequestStatus,
     ReviewStatus,
     ServiceMode,
@@ -206,6 +212,7 @@ class ServiceItemOut(Schema):
 
 class ReviewOut(Schema):
     id: str
+    photos: list[str] = []
     author: str
     author_initials: str
     rating: int
@@ -245,9 +252,36 @@ class TechnicianCardOut(Schema):
     sample: bool = False
     # False for samples on the live site: they can't be booked or messaged.
     bookable: bool = True
+    # Measured from real replies (app.services.stats); null until there is enough activity.
+    response_minutes: int | None = None
+    response_rate: float | None = None
+    # Earned automatically: "top_rated", "fast_responder", "repairs_100".
+    badges: list[str] = []
+    # How far the technician travels for on-site visits and pickups.
+    service_radius_km: int | None = None
+    # Used for ranking only; not published.
+    reliability: float | None = Field(default=None, exclude=True)
+
+
+class WorkingHoursIn(Schema):
+    # Weekday ("mon"…"sun") → ["08:00", "18:00"], or null when closed.
+    hours: dict[str, list[str] | None]
+
+
+class SlotOut(Schema):
+    starts_at: datetime
+    time: str
+    available: bool
+
+
+class AvailabilityDayOut(Schema):
+    date: Date
+    open: bool
+    slots: list[SlotOut]
 
 
 class TechnicianDetailOut(TechnicianCardOut):
+    working_hours: dict[str, list[str] | None] = {}
     latitude: float | None = None
     longitude: float | None = None
     bio: str
@@ -283,10 +317,166 @@ class RequestCreateIn(Schema):
     location: str | None = Field(default=None, max_length=160)
 
 
+class RequestGroupIn(Schema):
+    """One repair sent to up to three technicians, to compare their quotes and pick one."""
+
+    technician_ids: list[str] = Field(min_length=1, max_length=3, description="Technician slugs")
+    category: str = Field(min_length=1, max_length=100)
+    device: Text160
+    issue: str = Field(min_length=10, max_length=5000)
+    service_mode: ServiceMode
+    preferred_at: datetime | None = None
+    contact_name: Text160
+    contact: str = Field(min_length=5, max_length=320)
+    location: str | None = Field(default=None, max_length=160)
+
+
 class RequestUpdateOut(Schema):
     id: str
     text: str
     created_at: datetime
+
+
+class DisputeIn(Schema):
+    reason: DisputeReason
+    description: str = Field(min_length=10, max_length=2000)
+
+
+class DisputeResponseIn(Schema):
+    text: str = Field(min_length=5, max_length=2000)
+
+
+class DisputeResolveIn(Schema):
+    outcome: DisputeOutcome
+    note: str = Field(min_length=5, max_length=2000)
+
+
+class DisputeOut(Schema):
+    id: str
+    code: str
+    request_id: str
+    request_code: str
+    device: str
+    service: str
+    amount: float
+    customer_name: str
+    technician_name: str
+    reason: DisputeReason
+    description: str
+    status: DisputeStatus
+    outcome: DisputeOutcome | None = None
+    technician_response: str
+    technician_responded_at: datetime | None = None
+    resolution_note: str
+    resolved_at: datetime | None = None
+    created_at: datetime
+
+
+class TechnicianReportRow(Schema):
+    slug: str
+    name: str
+    requests: int
+    completed: int
+    gross: float
+    rating: float
+    average_accept_hours: float | None
+    disputes: int
+
+
+class ReportOut(Schema):
+    days: int
+    requests: int
+    completed: int
+    completion_rate: float
+    cancellation_rate: float
+    gross_volume: float
+    platform_fees: float
+    average_job_value: float
+    average_accept_hours: float | None
+    disputes: int
+    dispute_rate: float
+    payments_collected: float
+    technicians: list[TechnicianReportRow]
+
+
+class PaymentsConfigOut(Schema):
+    enabled: bool
+    provider: str
+    label: str
+
+
+class PaymentIn(Schema):
+    phone: str = Field(min_length=9, max_length=20)
+
+
+class PaymentRefundIn(Schema):
+    reference: str = Field(min_length=3, max_length=160)
+
+
+class PaymentOut(Schema):
+    id: str
+    code: str
+    request_id: str
+    request_code: str
+    device: str
+    customer_name: str
+    technician_name: str
+    amount: float
+    currency: str
+    provider: str
+    phone: str  # masked, e.g. 2507•••••567
+    status: PaymentStatus
+    failure_reason: str | None = None
+    paid_at: datetime | None = None
+    refunded_at: datetime | None = None
+    refund_reference: str | None = None
+    created_at: datetime
+
+
+class RequestPhotoOut(Schema):
+    id: str
+    url: str
+    by_technician: bool
+    created_at: datetime
+
+
+class QuoteOut(Schema):
+    amount: float
+    note: str
+    status: QuoteStatus
+    sent_at: datetime
+    responded_at: datetime | None = None
+
+
+class QuoteIn(Schema):
+    amount: float = Field(gt=0, le=100_000_000)
+    note: str = Field(default="", max_length=500)
+
+
+class QuoteResponseIn(Schema):
+    accept: bool
+
+
+class ReceiptOut(Schema):
+    number: str
+    request_code: str
+    issued_at: datetime
+    currency: str
+    amount: float
+    service: str
+    device: str
+    mode: ServiceMode
+    location: str
+    customer_name: str
+    customer_email: str
+    technician_name: str
+    business_name: str | None
+    technician_city: str | None
+    accepted_at: datetime | None
+    completed_at: datetime
+    confirmed_at: datetime | None
+    warranty_days: int
+    warranty_until: datetime | None
 
 
 class RequestOut(Schema):
@@ -317,6 +507,19 @@ class RequestOut(Schema):
     has_review: bool
     conversation_id: str | None
     updates: list[RequestUpdateOut]
+    quote: QuoteOut | None = None
+    warranty_until: datetime | None = None
+    photos: list[RequestPhotoOut] = []
+    # The latest dispute on this repair, and whether the customer may open one now.
+    dispute: DisputeOut | None = None
+    can_dispute: bool = False
+    # The latest Mobile Money payment for this repair, if any.
+    payment: PaymentOut | None = None
+    # Sent to several technicians at once to compare quotes: how many, and whether the customer
+    # still has to pick one (more than one of them is still open).
+    group_id: str | None = None
+    group_size: int = 1
+    group_open: bool = False
 
 
 class RequestStatusIn(Schema):
@@ -379,6 +582,11 @@ class MessageOut(Schema):
     mine: bool
     body: str
     created_at: datetime
+    read_at: datetime | None = None  # when the other person saw it
+
+
+class PresenceOut(Schema):
+    other_typing: bool
 
 
 class ConversationOut(Schema):
@@ -441,11 +649,13 @@ class TechnicianSelfUpdateIn(Schema):
     instant_booking: bool | None = None
     next_available: str | None = Field(default=None, max_length=80)
     warranty_days: int | None = Field(default=None, ge=0, le=730)
+    service_radius_km: int | None = Field(default=None, ge=1, le=300)
 
     @model_validator(mode="after")
     def no_null_required_fields(self):
-        """Omit a field to keep it; only business_name can be cleared with null (the others are required)."""
-        cleared = [name for name in self.model_fields_set if name != "business_name" and getattr(self, name) is None]
+        """Omit a field to keep it; business_name and service_radius_km can be cleared with null."""
+        optional = ("business_name", "service_radius_km")
+        cleared = [name for name in self.model_fields_set if name not in optional and getattr(self, name) is None]
         if cleared:
             raise ValueError(f"{', '.join(sorted(cleared))} cannot be empty")
         return self
@@ -578,6 +788,7 @@ class AdminStatsOut(Schema):
     verified_technicians: int
     verified_share: float
     open_moderation: int
+    open_disputes: int = 0
     pending_payouts: int = 0
     gross_volume: float
     weekly_volume: list[SeriesPoint]

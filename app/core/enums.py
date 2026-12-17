@@ -40,6 +40,43 @@ class AppointmentStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class QuoteStatus(StrEnum):
+    """A technician's price proposal, stored as text on the request."""
+
+    PENDING = "pending"  # waiting for the customer
+    ACCEPTED = "accepted"
+    DECLINED = "declined"
+    EXPIRED = "expired"  # the job finished or was cancelled before the customer answered
+
+
+class DisputeReason(StrEnum):
+    NOT_FIXED = "not_fixed"  # the problem is still there
+    CAME_BACK = "came_back"  # it returned during the warranty
+    DAMAGED = "damaged"  # something else broke or went missing
+    OVERCHARGED = "overcharged"  # charged more than agreed
+    OTHER = "other"
+
+
+class DisputeStatus(StrEnum):
+    OPEN = "open"
+    RESOLVED = "resolved"  # an administrator decided (see DisputeOutcome)
+    WITHDRAWN = "withdrawn"  # the customer closed it
+
+
+class DisputeOutcome(StrEnum):
+    REDO = "redo"  # the technician repairs it again at no cost
+    REFUND = "refund"  # the job's amount is returned to the customer and leaves the technician's earnings
+    NO_ACTION = "no_action"  # the claim wasn't upheld
+
+
+class PaymentStatus(StrEnum):
+    PENDING = "pending"  # waiting for the customer to approve on their phone
+    SUCCEEDED = "succeeded"  # Koresha holds the money until the repair is confirmed
+    FAILED = "failed"  # declined, timed out or insufficient funds
+    REFUND_DUE = "refund_due"  # a dispute ended in a refund; an administrator sends it back
+    REFUNDED = "refunded"
+
+
 class ReviewStatus(StrEnum):
     VISIBLE = "visible"
     FLAGGED = "flagged"

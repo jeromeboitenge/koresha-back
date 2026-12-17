@@ -12,12 +12,12 @@ from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import account, admin, auth, engagement, internal, public, requests, technician
+from app.api import account, admin, auth, disputes, engagement, internal, payments, public, reports, requests, technician
 from app.core.config import get_settings
 from app.core.db import SessionLocal, engine
 from app.core.ratelimit import limiter
 from app.services.core import ensure_main_admin
-from app.services.reminders import send_due_reminders
+from app.services.jobs import run_scheduled_jobs
 
 settings = get_settings()
 
@@ -38,16 +38,16 @@ log = logging.getLogger("koresha")
 
 def _send_reminders() -> None:
     with SessionLocal() as db:
-        send_due_reminders(db)
+        run_scheduled_jobs(db)
 
 
 async def _reminder_loop() -> None:
-    """While the API is awake, send due appointment reminders every few minutes."""
+    """While the API is awake, run the scheduled jobs (reminders, review requests, stats) every few minutes."""
     while True:
         try:
             await asyncio.to_thread(_send_reminders)
         except Exception:
-            log.exception("Appointment reminder check failed")
+            log.exception("Scheduled jobs failed")
         await asyncio.sleep(settings.reminder_check_minutes * 60)
 
 
@@ -80,6 +80,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type", "X-Koresha-Client", "X-Refresh-Token"],
+    expose_headers=["Content-Disposition"],
     max_age=600,
 )
 
@@ -141,9 +142,12 @@ for router in (
     account.router,
     public.router,
     requests.router,
+    disputes.router,
+    payments.router,
     engagement.router,
     technician.router,
     admin.router,
+    reports.router,
     internal.router,
 ):
     app.include_router(router, prefix=settings.api_v1_prefix)

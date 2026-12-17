@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import (
     JSON,
@@ -204,6 +204,8 @@ class TechnicianProfile(TimestampMixin, Base):
     available_today: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     instant_booking: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     next_available: Mapped[str] = mapped_column(String(80), nullable=False, default="Tomorrow")
+    # {"mon": ["08:00", "18:00"], ..., "sun": null} in Rwanda time; null uses the default hours.
+    working_hours: Mapped[dict | None] = mapped_column(JSON)
     rating_average: Mapped[float] = mapped_column(Numeric(3, 2), nullable=False, default=0)
     review_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     completed_jobs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -220,6 +222,16 @@ class TechnicianProfile(TimestampMixin, Base):
     longitude: Mapped[float | None] = mapped_column(Float)
     location_accuracy_m: Mapped[float | None] = mapped_column(Float)
     location_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # How far the technician travels for on-site visits and pickups (km); null = not stated.
+    service_radius_km: Mapped[int | None] = mapped_column(Integer)
+    # Measured from real activity by app.services.stats (null until there is enough of it):
+    # median minutes to first reply, share of requests answered within a day, and reliability
+    # (1 minus the share of accepted jobs that ended in a technician cancellation, a late
+    # appointment cancellation or a lost dispute).
+    response_minutes: Mapped[int | None] = mapped_column(Integer)
+    response_rate: Mapped[float | None] = mapped_column(Float)
+    reliability: Mapped[float | None] = mapped_column(Float)
+    stats_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     user: Mapped[User] = relationship(back_populates="technician", lazy="joined")
     services: Mapped[list[TechnicianService]] = relationship(
@@ -296,14 +308,38 @@ class RepairRequest(TimestampMixin, Base):
     # The customer confirmed the finished repair (or it was confirmed automatically after a few days).
     # Only confirmed jobs count towards the technician's withdrawable balance.
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A price the technician proposes after looking at the device (QuoteStatus). Once the customer
+    # accepts it, it becomes the price of the job (estimate_cents).
+    quote_cents: Mapped[int | None] = mapped_column(Integer)
+    quote_note: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    quote_status: Mapped[str | None] = mapped_column(String(16))
+    quote_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    quote_responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The technician's warranty when the job was completed, so later profile changes don't alter it.
+    warranty_days: Mapped[int | None] = mapped_column(Integer)
+    # Requests sent together to several technicians to compare quotes share a group id.
+    group_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    # When the customer was asked to review the finished repair (sent once).
+    review_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     customer: Mapped[User] = relationship(foreign_keys=[customer_id], lazy="joined")
     technician: Mapped[TechnicianProfile] = relationship(foreign_keys=[technician_id], lazy="joined")
     updates: Mapped[list[RequestUpdate]] = relationship(order_by="desc(RequestUpdate.created_at)", cascade="all, delete-orphan")
+    photos: Mapped[list[RequestPhoto]] = relationship(order_by="RequestPhoto.created_at", cascade="all, delete-orphan", lazy="selectin")
 
     @property
     def code(self) -> str:
         return f"REQ-{self.number}"
+
+    @property
+    def receipt_number(self) -> str:
+        return f"RCT-{self.number}"
+
+    @property
+    def warranty_until(self) -> datetime | None:
+        if self.completed_at is None or not self.warranty_days:
+            return None
+        return self.completed_at + timedelta(days=self.warranty_days)
 
     __table_args__ = (
         Index("ix_requests_customer_created", "customer_id", "created_at"),
@@ -322,6 +358,46 @@ class RequestUpdate(Base):
     created_at: Mapped[datetime] = created_col()
 
 
+class RequestPhoto(Base):
+    """A photo of the device: the customer's when asking for help, the technician's during the repair."""
+
+    __tablename__ = "request_photos"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="CASCADE"), nullable=False, index=True)
+    author_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = created_col()
+
+
+class Dispute(TimestampMixin, Base):
+    """A customer's complaint about a completed repair (before confirming it, or under warranty).
+
+    Stored as text columns (DisputeReason, DisputeStatus, DisputeOutcome). While open, the job's amount
+    stays out of the technician's available balance; an administrator decides the outcome.
+    """
+
+    __tablename__ = "disputes"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    number: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open", index=True)
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    technician_response: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    technician_responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolution_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    resolved_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    request: Mapped[RepairRequest] = relationship(lazy="joined")
+
+    @property
+    def code(self) -> str:
+        return f"DSP-{self.number}"
+
+
 class Appointment(TimestampMixin, Base):
     __tablename__ = "appointments"
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
@@ -337,6 +413,8 @@ class Appointment(TimestampMixin, Base):
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
     # Set once the "within 24 hours" email has gone out, so each appointment is reminded only once.
     reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The technician cancelled it less than 24 hours before it started (counts against reliability).
+    late_cancel_by_technician: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     request: Mapped[RepairRequest] = relationship(lazy="joined")
 
@@ -401,6 +479,8 @@ class Review(TimestampMixin, Base):
     replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[ReviewStatus] = mapped_column(enum_type(ReviewStatus, "review_status"), nullable=False, default=ReviewStatus.VISIBLE)
     flag_reason: Mapped[str | None] = mapped_column(String(300))
+    # Up to three photo URLs of the repaired device, added by the reviewer.
+    photos: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
 
     customer: Mapped[User] = relationship(lazy="joined")
     technician: Mapped[TechnicianProfile] = relationship(lazy="joined")
@@ -449,6 +529,35 @@ class Payout(Base):
     technician: Mapped[TechnicianProfile] = relationship(lazy="joined")
 
     __table_args__ = (CheckConstraint("amount_cents > 0", name="ck_payout_positive"),)
+
+
+class Payment(TimestampMixin, Base):
+    """A customer's Mobile Money payment for a repair (status: PaymentStatus, stored as text)."""
+
+    __tablename__ = "payments"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    number: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="RWF")
+    provider: Mapped[str] = mapped_column(String(20), nullable=False)
+    phone: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)
+    # The provider's id for this payment (MTN's X-Reference-Id), and why it failed if it did.
+    provider_reference: Mapped[str | None] = mapped_column(String(80), unique=True)
+    failure_reason: Mapped[str | None] = mapped_column(String(300))
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refund_reference: Mapped[str | None] = mapped_column(String(160))
+
+    request: Mapped[RepairRequest] = relationship(lazy="joined")
+
+    __table_args__ = (CheckConstraint("amount_cents > 0", name="ck_payment_positive"),)
+
+    @property
+    def code(self) -> str:
+        return f"PAY-{self.number}"
 
 
 # ----------------------------------------------------------------------- activity

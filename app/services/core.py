@@ -16,6 +16,8 @@ from app import schemas as s
 from app.core.enums import (
     AccountStatus,
     ActivityTone,
+    DisputeOutcome,
+    DisputeStatus,
     NotificationKind,
     RequestStatus,
     ReviewStatus,
@@ -26,7 +28,9 @@ from app.core.security import aware, utcnow
 from app.models import (
     ActivityEvent,
     Conversation,
+    Dispute,
     Notification,
+    Payment,
     RepairRequest,
     Review,
     ServiceCategory,
@@ -35,9 +39,12 @@ from app.models import (
     User,
 )
 from app.services import currency
+from app.services.availability import working_hours
 from app.services.notify_email import PendingEmail, queue_email
 from app.services.push import PendingPush, queue_push
+from app.services.ranking import badges
 from app.services.samples import bookable, is_sample
+from app.services.stats import response_label
 
 log = logging.getLogger("koresha.core")
 
@@ -240,6 +247,7 @@ def review_out(review: Review) -> s.ReviewOut:
         device=review.device,
         comment=review.comment,
         reply=review.reply,
+        photos=list(review.photos or []),
         request_id=str(review.request_id) if review.request_id else None,
         technician_id=review.technician.slug,
         technician_name=review.technician.user.name,
@@ -261,7 +269,12 @@ def _card_fields(tech: TechnicianProfile) -> dict:
         review_count=tech.review_count,
         experience_years=tech.years_experience,
         completed_jobs=tech.completed_jobs,
-        response_time=tech.response_time,
+        response_time=response_label(tech.response_minutes) or tech.response_time,
+        response_minutes=tech.response_minutes,
+        response_rate=tech.response_rate,
+        badges=badges(float(tech.rating_average or 0), tech.review_count, tech.completed_jobs, tech.response_minutes, tech.response_rate),
+        service_radius_km=tech.service_radius_km,
+        reliability=tech.reliability,
         categories=list(tech.category_slugs or []),
         specialization=tech.specialization,
         skills=list(tech.skills or []),
@@ -296,6 +309,7 @@ def technician_detail(db: Session, tech: TechnicianProfile, review_limit: int = 
         rating_breakdown=rating_breakdown(db, tech.id),
         member_since=tech.user.created_at,
         warranty_days=tech.warranty_days,
+        working_hours=working_hours(tech),
         reviews=[review_out(r) for r in reviews],
     )
 
@@ -323,14 +337,105 @@ def requests_out(db: Session, reqs: list[RepairRequest], viewer: User) -> list[s
     conversations = (
         dict(db.execute(select(Conversation.request_id, Conversation.id).where(Conversation.request_id.in_(ids))).all()) if ids else {}
     )
-    return [_request_out(r, viewer, r.id in reviewed, conversations.get(r.id)) for r in reqs]
+    latest: dict[uuid.UUID, Dispute] = {}
+    if ids:
+        for d in db.scalars(select(Dispute).where(Dispute.request_id.in_(ids)).order_by(Dispute.created_at, Dispute.number)).unique():
+            latest[d.request_id] = d
+    payments: dict[uuid.UUID, Payment] = {}
+    if ids:
+        for p in db.scalars(select(Payment).where(Payment.request_id.in_(ids)).order_by(Payment.created_at, Payment.number)).unique():
+            payments[p.request_id] = p
+    group_ids = {r.group_id for r in reqs if r.group_id}
+    groups: dict[uuid.UUID, list[RequestStatus]] = {}
+    if group_ids:
+        for gid, st in db.execute(select(RepairRequest.group_id, RepairRequest.status).where(RepairRequest.group_id.in_(group_ids))):
+            groups.setdefault(gid, []).append(st)
+    out = []
+    for r in reqs:
+        item = _request_out(r, viewer, r.id in reviewed, conversations.get(r.id), latest.get(r.id), payments.get(r.id))
+        if r.group_id:
+            statuses = groups.get(r.group_id, [])
+            item.group_id = str(r.group_id)
+            item.group_size = len(statuses)
+            item.group_open = sum(st in OPEN_STATUSES for st in statuses) > 1 and r.status in OPEN_STATUSES
+        out.append(item)
+    return out
+
+
+OPEN_STATUSES = (RequestStatus.PENDING, RequestStatus.ACCEPTED, RequestStatus.IN_PROGRESS)
 
 
 def request_out(db: Session, req: RepairRequest, viewer: User) -> s.RequestOut:
     return requests_out(db, [req], viewer)[0]
 
 
-def _request_out(req: RepairRequest, viewer: User, has_review: bool, conversation_id: uuid.UUID | None) -> s.RequestOut:
+def can_open_dispute(req: RepairRequest, latest: Dispute | None) -> bool:
+    """A finished repair can be disputed before the customer confirms it, or later under its warranty."""
+    if req.status != RequestStatus.COMPLETED:
+        return False
+    if latest is not None and (latest.status == DisputeStatus.OPEN or latest.outcome == DisputeOutcome.REFUND):
+        return False
+    if req.confirmed_at is None:
+        return True
+    until = req.warranty_until
+    return until is not None and utcnow() < aware(until)
+
+
+def payment_out(p: Payment) -> s.PaymentOut:
+    req = p.request
+    return s.PaymentOut(
+        id=str(p.id),
+        code=p.code,
+        request_id=str(req.id),
+        request_code=req.code,
+        device=req.device,
+        customer_name=req.customer.name,
+        technician_name=req.technician.user.name,
+        amount=dollars(p.amount_cents),
+        currency=p.currency,
+        provider=p.provider,
+        phone=p.phone[:4] + "•" * max(len(p.phone) - 7, 0) + p.phone[-3:],
+        status=p.status,
+        failure_reason=p.failure_reason,
+        paid_at=p.paid_at,
+        refunded_at=p.refunded_at,
+        refund_reference=p.refund_reference,
+        created_at=p.created_at,
+    )
+
+
+def dispute_out(d: Dispute) -> s.DisputeOut:
+    req = d.request
+    return s.DisputeOut(
+        id=str(d.id),
+        code=d.code,
+        request_id=str(req.id),
+        request_code=req.code,
+        device=req.device,
+        service=req.service_name,
+        amount=dollars(req.estimate_cents),
+        customer_name=req.customer.name,
+        technician_name=req.technician.user.name,
+        reason=d.reason,
+        description=d.description,
+        status=d.status,
+        outcome=d.outcome,
+        technician_response=d.technician_response,
+        technician_responded_at=d.technician_responded_at,
+        resolution_note=d.resolution_note,
+        resolved_at=d.resolved_at,
+        created_at=d.created_at,
+    )
+
+
+def _request_out(
+    req: RepairRequest,
+    viewer: User,
+    has_review: bool,
+    conversation_id: uuid.UUID | None,
+    dispute: Dispute | None = None,
+    payment: Payment | None = None,
+) -> s.RequestOut:
     # Contact details are only shared with the assigned technician once the job is accepted.
     show_contact = (
         viewer.role == UserRole.ADMIN
@@ -369,4 +474,25 @@ def _request_out(req: RepairRequest, viewer: User, has_review: bool, conversatio
         has_review=has_review,
         conversation_id=str(conversation_id) if conversation_id else None,
         updates=[s.RequestUpdateOut(id=str(u.id), text=u.text, created_at=u.created_at) for u in req.updates],
+        quote=quote_out(req),
+        warranty_until=req.warranty_until,
+        photos=[
+            s.RequestPhotoOut(id=str(p.id), url=p.url, by_technician=p.author_id == req.technician.user_id, created_at=p.created_at)
+            for p in req.photos
+        ],
+        dispute=dispute_out(dispute) if dispute else None,
+        can_dispute=viewer.id == req.customer_id and can_open_dispute(req, dispute),
+        payment=payment_out(payment) if payment else None,
+    )
+
+
+def quote_out(req: RepairRequest) -> s.QuoteOut | None:
+    if req.quote_cents is None or req.quote_status is None or req.quote_sent_at is None:
+        return None
+    return s.QuoteOut(
+        amount=dollars(req.quote_cents),
+        note=req.quote_note,
+        status=req.quote_status,
+        sent_at=req.quote_sent_at,
+        responded_at=req.quote_responded_at,
     )

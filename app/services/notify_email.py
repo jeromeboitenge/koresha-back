@@ -1,4 +1,4 @@
-"""Email copies of urgent in-app notifications.
+"""Email (and SMS) copies of urgent in-app notifications.
 
 Email is a limited resource (Brevo's free plan sends 300 a day), so almost everything stays in
 the app's notification bell. Only time-sensitive items are emailed: an appointment happening within
@@ -25,6 +25,8 @@ from app.core.config import get_settings
 from app.core.enums import AccountStatus, NotificationKind
 from app.services.email import EmailDeliveryError, send_email
 from app.services.email_templates import EmailContent, render
+from app.services.sms import SmsDeliveryError, compose, send_sms
+from app.services.sms import enabled as sms_enabled
 
 log = logging.getLogger("koresha.notify")
 
@@ -94,17 +96,31 @@ def wants_email(preferences: dict | None, kind: NotificationKind) -> bool:
     return bool(prefs.get(key, key in DEFAULT_ON))
 
 
+def wants_sms(preferences: dict | None) -> bool:
+    return bool((preferences or {}).get("sms", True))
+
+
 def deliver(pending: list[PendingEmail]) -> None:
-    """Send queued emails in a fresh session (runs on the background thread)."""
+    """Send queued emails (and SMS) in a fresh session (runs on the background thread)."""
     from app.core.db import SessionLocal
     from app.models import User
 
-    if not get_settings().email_enabled and get_settings().is_production:
+    can_email = get_settings().email_enabled or not get_settings().is_production
+    if not can_email and not sms_enabled():
         return  # Nothing can be sent; the in-app notification still exists.
     with SessionLocal() as db:
         for item in pending:
             user = db.get(User, item.user_id)
             if user is None or user.status != AccountStatus.ACTIVE or not wants_email(user.preferences, item.kind):
+                continue
+            if sms_enabled() and user.phone and wants_sms(user.preferences):
+                try:
+                    send_sms(user.phone, compose(item.title, f"{site_url()}{item.link or '/'}"))
+                except SmsDeliveryError as exc:
+                    log.warning("SMS to user %s failed: %s", item.user_id, exc)
+                except Exception:  # never let one message stop the rest
+                    log.exception("Unexpected error sending SMS to user %s", item.user_id)
+            if not can_email:
                 continue
             email = render(
                 EmailContent(

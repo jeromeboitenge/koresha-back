@@ -18,7 +18,7 @@ from app.core.enums import (
     UserRole,
 )
 from app.core.ratelimit import limiter
-from app.core.security import aware, utcnow
+from app.core.security import as_utc, aware, utcnow
 from app.models import (
     Appointment,
     Conversation,
@@ -31,6 +31,7 @@ from app.models import (
     TechnicianProfile,
     User,
 )
+from app.services import presence
 from app.services.core import (
     is_online,
     log_activity,
@@ -39,6 +40,7 @@ from app.services.core import (
     review_out,
     technician_card,
 )
+from app.services.media import MediaUploadError, parse_photo, store_review_photo
 from app.services.reminders import appointment_details, format_when, is_urgent
 from app.services.samples import ensure_bookable
 
@@ -109,7 +111,7 @@ def create_appointment(request_id: str, data: s.AppointmentCreateIn, user: Verif
     appt = Appointment(
         request_id=req.id,
         title=data.title,
-        starts_at=data.starts_at,
+        starts_at=as_utc(data.starts_at),
         duration_minutes=data.duration_minutes,
         location=data.location,
         mode=data.mode or req.service_mode,
@@ -155,13 +157,15 @@ def update_appointment(appointment_id: str, data: s.AppointmentUpdateIn, user: C
         _check_slot(db, req, starts, duration, exclude=appt.id)
         if data.starts_at is not None and aware(data.starts_at) != aware(appt.starts_at):
             appt.reminder_sent_at = None  # new time, new reminder
-        appt.starts_at, appt.duration_minutes = starts, duration
+        appt.starts_at, appt.duration_minutes = as_utc(starts), duration
         change = f"rescheduled to {aware(starts).strftime('%a, %b %d at %H:%M UTC')}"
     else:
         change = ""
     if data.status is not None:
         appt.status = data.status
         change = data.status.value
+        if data.status == AppointmentStatus.CANCELLED and is_tech and was_urgent:
+            appt.late_cancel_by_technician = True  # counts against reliability
     if not change:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Nothing to update")
     other_id = req.customer_id if is_tech else req.technician.user_id
@@ -302,9 +306,27 @@ def list_messages(request: Request, conversation_id: str, user: CurrentUser, db:
         db.commit()
     rows = db.scalars(select(Message).where(Message.conversation_id == conv.id).order_by(Message.created_at.desc()).limit(limit)).all()
     return [
-        s.MessageOut(id=str(m.id), sender_id=str(m.sender_id), mine=m.sender_id == user.id, body=m.body, created_at=m.created_at)
+        s.MessageOut(
+            id=str(m.id), sender_id=str(m.sender_id), mine=m.sender_id == user.id, body=m.body, created_at=m.created_at, read_at=m.read_at
+        )
         for m in reversed(rows)
     ]
+
+
+@router.post("/conversations/{conversation_id}/typing", response_model=s.Ok)
+@limiter.limit("40/minute")
+def typing(request: Request, conversation_id: str, user: VerifiedUser, db: DB):
+    """The user is typing; the other person sees "typing…" for a few seconds."""
+    conv = _conversation_for(db, conversation_id, user)
+    if support_viewer(request) is None:
+        presence.mark_typing(conv.id, user.id)
+    return s.Ok(message="typing")
+
+
+@router.get("/conversations/{conversation_id}/presence", response_model=s.PresenceOut)
+def conversation_presence(conversation_id: str, user: CurrentUser, db: DB):
+    conv = _conversation_for(db, conversation_id, user)
+    return s.PresenceOut(other_typing=presence.others_typing(conv.id, user.id))
 
 
 @router.post("/conversations/{conversation_id}/messages", response_model=s.MessageOut, status_code=status.HTTP_201_CREATED)
@@ -316,6 +338,7 @@ def send_message(request: Request, conversation_id: str, data: s.MessageCreateIn
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Message cannot be empty")
     msg = Message(conversation_id=conv.id, sender_id=user.id, body=body)
     db.add(msg)
+    presence.stop_typing(conv.id, user.id)
     conv.last_message_at = utcnow()
     recipient = conv.technician_user_id if user.id == conv.customer_id else conv.customer_id
     # Collapse chat notifications: only notify if the recipient has no unread message notification
@@ -446,6 +469,47 @@ def reply_to_review(review_id: str, data: s.ReplyIn, user: CurrentUser, db: DB):
     review.reply = data.reply.strip()
     review.replied_at = utcnow()
     notify(db, review.customer_id, NotificationKind.REVIEW, f"{user.name} replied to your review", review.reply[:200])
+    db.commit()
+    db.refresh(review)
+    return review_out(review)
+
+
+MAX_REVIEW_PHOTOS = 3
+REVIEW_PHOTO_DAYS = 30
+
+
+@router.post("/reviews/{review_id}/photos", response_model=s.ReviewOut, status_code=status.HTTP_201_CREATED)
+@limiter.limit("20/hour")
+def add_review_photo(request: Request, review_id: str, data: s.PhotoIn, user: CurrentUser, db: DB):
+    """The reviewer adds a photo of the repaired device to their review (up to three)."""
+    review = db.get(Review, parse_uuid(review_id, "Review"))
+    if review is None or review.customer_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Review not found")
+    if aware(review.created_at) < utcnow() - timedelta(days=REVIEW_PHOTO_DAYS):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Photos can be added within {REVIEW_PHOTO_DAYS} days of the review")
+    photos = list(review.photos or [])
+    if len(photos) >= MAX_REVIEW_PHOTOS:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"A review can have up to {MAX_REVIEW_PHOTOS} photos")
+    photo = parse_photo(data.image)
+    try:
+        url = store_review_photo(str(review.id), f"{len(photos) + 1}-{int(utcnow().timestamp())}", photo)
+    except MediaUploadError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "We couldn't save the photo right now. Try again shortly.") from exc
+    review.photos = [*photos, url]
+    db.commit()
+    db.refresh(review)
+    return review_out(review)
+
+
+@router.delete("/reviews/{review_id}/photos/{index}", response_model=s.ReviewOut)
+def delete_review_photo(review_id: str, index: int, user: CurrentUser, db: DB):
+    review = db.get(Review, parse_uuid(review_id, "Review"))
+    if review is None or (review.customer_id != user.id and user.role != UserRole.ADMIN):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Review not found")
+    photos = list(review.photos or [])
+    if not 0 <= index < len(photos):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Photo not found")
+    review.photos = photos[:index] + photos[index + 1 :]
     db.commit()
     db.refresh(review)
     return review_out(review)

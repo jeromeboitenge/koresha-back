@@ -11,6 +11,7 @@ from app.core.deps import DB, AdminUser, parse_uuid
 from app.core.enums import (
     AccountStatus,
     ActivityTone,
+    DisputeStatus,
     NotificationKind,
     PayoutStatus,
     ReportStatus,
@@ -23,6 +24,7 @@ from app.core.ratelimit import client_ip
 from app.core.security import aware, create_access_token, hash_password, utcnow
 from app.models import (
     ActivityEvent,
+    Dispute,
     Payout,
     RepairRequest,
     Report,
@@ -116,6 +118,7 @@ def stats(_: AdminUser, db: DB):
         verified_technicians=len(verified),
         verified_share=round(len(verified) / len(listed) * 100, 1) if listed else 0.0,
         open_moderation=open_moderation,
+        open_disputes=count(select(func.count(Dispute.id)).where(Dispute.status == DisputeStatus.OPEN)),
         pending_payouts=count(select(func.count(Payout.id)).where(Payout.status == PayoutStatus.PENDING)),
         gross_volume=dollars(sum(r.estimate_cents for r in completed)),
         weekly_volume=weekly,

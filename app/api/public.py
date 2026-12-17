@@ -1,4 +1,3 @@
-import math
 from statistics import median
 from typing import Literal
 
@@ -8,11 +7,13 @@ from sqlalchemy.orm import selectinload
 
 from app import schemas as s
 from app.core.deps import DB
-from app.core.enums import AccountStatus, RequestStatus, VerificationStatus
+from app.core.enums import AccountStatus, RequestStatus, ServiceMode, VerificationStatus
 from app.core.security import aware
 from app.models import RepairRequest, ServiceCategory, TechnicianProfile, User
+from app.services.availability import availability
 from app.services.core import category_out, technician_card, technician_detail
 from app.services.geo import distance_km
+from app.services.ranking import marketplace_mean, recommended_score, trusted_rating
 from app.services.samples import sample_email_clause, samples_are_live
 
 router = APIRouter(tags=["marketplace"])
@@ -74,6 +75,7 @@ def list_technicians(
     min_rating: float = Query(default=0, alias="minRating", ge=0, le=5),
     verified_only: bool = Query(default=False, alias="verifiedOnly"),
     available_today: bool = Query(default=False, alias="availableToday"),
+    mode: ServiceMode | None = Query(default=None, description="Only technicians offering this service mode"),
     sort: Sort = "recommended",
     limit: int = Query(default=24, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -95,6 +97,11 @@ def list_technicians(
     # PostgreSQL and SQLite; the marketplace is small enough that this stays cheap.
     if category and category != "all":
         techs = [t for t in techs if category in (t.category_slugs or [])]
+    if mode is not None:
+        techs = [t for t in techs if mode.value in (t.service_modes or [])]
+        if mode != ServiceMode.IN_SHOP and lat is not None and lng is not None:
+            # Home visits and pickups: drop technicians whose stated travel area doesn't reach the visitor.
+            techs = [t for t in techs if not (t.has_location and t.service_radius_km) or within_radius(t, lat, lng)]
     if q and q.strip():
         needle = q.strip().lower()
 
@@ -117,7 +124,9 @@ def list_technicians(
         # Technicians who pinned their workshop come first, closest first; the rest keep their order.
         cards.sort(key=lambda c: (c.distance_km is None, c.distance_km or 0))
     elif sort == "rating":
-        cards.sort(key=lambda c: (c.rating, c.review_count), reverse=True)
+        # A trusted rating, so one 5-star review doesn't outrank dozens of good ones.
+        mean = marketplace_mean(cards)
+        cards.sort(key=lambda c: (trusted_rating(c.rating, c.review_count, mean), c.review_count), reverse=True)
     elif sort == "reviews":
         cards.sort(key=lambda c: c.review_count, reverse=True)
     elif sort == "experience":
@@ -125,12 +134,14 @@ def list_technicians(
     elif sort == "price-low":
         cards.sort(key=lambda c: c.starting_price)
     else:
-        cards.sort(
-            key=lambda c: (2 if c.verified else 0) + (1 if c.available_today else 0) + c.rating + math.log10(c.review_count + 1) / 2,
-            reverse=True,
-        )
+        mean = marketplace_mean(cards)
+        cards.sort(key=lambda c: recommended_score(c, mean), reverse=True)
     cards.sort(key=lambda c: c.sample)  # stable: real technicians first, each group in the chosen order
     return s.Page(items=cards[offset : offset + limit], total=len(cards), limit=limit, offset=offset)
+
+
+def within_radius(tech: TechnicianProfile, lat: float, lng: float) -> bool:
+    return distance_km(lat, lng, tech.latitude, tech.longitude) <= (tech.service_radius_km or 0)
 
 
 @router.get("/technicians/{slug}", response_model=s.TechnicianDetailOut)
@@ -139,6 +150,15 @@ def get_technician(slug: str, db: DB):
     if tech is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
     return technician_detail(db, tech)
+
+
+@router.get("/technicians/{slug}/availability", response_model=list[s.AvailabilityDayOut])
+def technician_availability(slug: str, db: DB, days: int = Query(default=7, ge=1, le=14)):
+    """Bookable hourly slots for the next days, in Rwanda time. Taken and past slots are marked unavailable."""
+    tech = db.scalar(_listed().where(TechnicianProfile.slug == slug))
+    if tech is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
+    return availability(db, tech, days)
 
 
 @router.get("/stats", response_model=s.PlatformStatsOut)

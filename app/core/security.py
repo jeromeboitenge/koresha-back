@@ -38,6 +38,11 @@ def aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
+def as_utc(value: datetime | None) -> datetime | None:
+    """A time from the client, in UTC before storing it (SQLite would drop the offset, not convert it)."""
+    return aware(value).astimezone(UTC) if value is not None else None
+
+
 def create_access_token(
     user_id: uuid.UUID,
     role: str,

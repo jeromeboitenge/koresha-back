@@ -1,7 +1,7 @@
 """Delete an account at the person's request (app stores and Rwanda's data protection law require it).
 
 Personal data is erased: name, email, phone, city, photo, password, preferences, notifications,
-saved technicians, codes, sessions and push tokens. The user row itself is kept, renamed
+saved technicians, codes, sessions, push tokens and the photos they attached to repairs. The user row itself is kept, renamed
 "Deleted user", so the other side of past repairs, conversations and reviews still makes sense.
 Open repairs are cancelled and the other side is told. A technician's profile leaves the marketplace.
 """
@@ -21,6 +21,8 @@ from app.models import (
     PasswordResetToken,
     PushToken,
     RepairRequest,
+    RequestPhoto,
+    Review,
     SavedTechnician,
     TechnicianProfile,
     User,
@@ -69,8 +71,11 @@ def delete_account(db: Session, user: User) -> None:
         (EmailVerificationCode, EmailVerificationCode.user_id),
         (PasswordResetToken, PasswordResetToken.user_id),
         (PushToken, PushToken.user_id),
+        (RequestPhoto, RequestPhoto.author_id),
     ):
         db.execute(delete(model).where(column == user.id))
+    # Photos they added to their reviews (the review text stays, as "Deleted user").
+    db.execute(update(Review).where(Review.customer_id == user.id).values(photos=[]))
     if tech:
         db.execute(delete(SavedTechnician).where(SavedTechnician.technician_id == tech.id))
         tech.bio = ""

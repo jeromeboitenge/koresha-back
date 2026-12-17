@@ -24,15 +24,18 @@ from app.models import (
     ActivityEvent,
     Appointment,
     Conversation,
+    Dispute,
     EmailVerificationCode,
     Message,
     Notification,
     PasswordResetToken,
+    Payment,
     Payout,
     PushToken,
     RefreshToken,
     RepairRequest,
     Report,
+    RequestPhoto,
     RequestUpdate,
     Review,
     SavedTechnician,
@@ -140,7 +143,11 @@ def apply_plan(db: Session, plan: Plan) -> None:
     db.execute(delete(Report).where(Report.reporter_id.in_(users)))
     db.execute(delete(Review).where(or_(Review.customer_id.in_(users), Review.technician_id.in_(techs), Review.request_id.in_(reqs))))
     db.execute(delete(Appointment).where(Appointment.request_id.in_(reqs)))
+    db.execute(delete(Payment).where(or_(Payment.request_id.in_(reqs), Payment.customer_id.in_(users))))
+    db.execute(delete(Dispute).where(or_(Dispute.request_id.in_(reqs), Dispute.customer_id.in_(users))))
+    db.execute(update(Dispute).where(Dispute.resolved_by_id.in_(users)).values(resolved_by_id=None))
     db.execute(delete(RequestUpdate).where(RequestUpdate.request_id.in_(reqs)))
+    db.execute(delete(RequestPhoto).where(or_(RequestPhoto.request_id.in_(reqs), RequestPhoto.author_id.in_(users))))
     db.execute(delete(RepairRequest).where(RepairRequest.id.in_(reqs)))
     db.execute(delete(SavedTechnician).where(or_(SavedTechnician.customer_id.in_(users), SavedTechnician.technician_id.in_(techs))))
     db.execute(delete(Payout).where(Payout.technician_id.in_(techs)))

@@ -280,13 +280,89 @@ Restore into a new Neon branch first and check it, rather than straight over the
 ### Uptime alerts
 The cron-job.org job from step 8 already calls the API every 15 minutes, which also keeps the free
 Render service awake. For an alert when the site is down, add a free monitor at
-<https://uptimerobot.com> for `https://koresha-api.onrender.com/health` and
-`https://koresha.boitenge.com`, with email alerts.
+<https://uptimerobot.com> for the API's `/health` address (for example
+`https://koresha-api.onrender.com/health`, or your Coolify domain) and
+`https://koresha.boitenge.com`, with email alerts. Run the monitor somewhere other than the server
+it watches: a monitor on the same server goes down with it.
+
+### Email domain (SPF, DKIM, DMARC)
+Without these DNS records, Gmail and Outlook put Koresha's verification codes in spam or refuse
+them. In Brevo → **Senders, Domains & Dedicated IPs → Domains → Add a domain**, enter the domain
+of `EMAIL_FROM_ADDRESS` and choose to authenticate it. Brevo then lists the exact records to add at
+your DNS provider; they look like:
+
+| Type | Name | Value |
+| --- | --- | --- |
+| TXT | `@` | `brevo-code:…` (proves you own the domain) |
+| TXT | `brevo1._domainkey` (or similar) | the DKIM key Brevo shows |
+| TXT | `@` | SPF, e.g. `v=spf1 include:spf.brevo.com ~all` (merge into an existing SPF record: only one is allowed) |
+| TXT | `_dmarc` | `v=DMARC1; p=none; rua=mailto:you@your-domain` |
+
+Copy the values from Brevo, not from this table. Click **Verify** in Brevo once DNS has updated
+(minutes to a few hours). After a few weeks without problems, tighten DMARC to `p=quarantine`.
+
+### Personal data (Rwanda)
+Koresha stores names, phone numbers, addresses and messages, so it falls under Rwanda's Law
+No 058/2021 on the protection of personal data and privacy. Before launch, register Koresha as a
+data controller with the National Cyber Security Authority (NCSA), through its data protection
+office at <https://dpo.gov.rw>, and keep the privacy page's contact details up to date. Ask NCSA
+first before storing data on servers outside Rwanda (such as Neon or Cloudinary): transfers abroad
+need their authorisation.
 
 ### Hosting plan
 Render's free service sleeps when idle and is restarted at times. Before launch, upgrade
 `koresha-api` to the **Starter** plan (about $7/month) in Render → Settings → Instance Type: no cold
 starts, and the reminder loop runs continuously.
+
+## 10. Mobile Money and SMS (when you have the keys)
+
+Both are built and tested, and switched off until you set the keys. While off, nothing changes for
+users: customers pay the technician directly, and notifications go by email and in the app.
+
+### Mobile Money (MTN MoMo)
+Customers pay the accepted quote from their phone; Koresha holds the payment until they confirm the
+repair, and administrators see payments and refunds under **Admin → Payments**.
+
+1. **Try it in MTN's sandbox** (free, no real money):
+   - Sign up at <https://momodeveloper.mtn.com>, subscribe to the **Collection** product and copy its
+     *Primary key*: that is `MTN_MOMO_SUBSCRIPTION_KEY`.
+   - Create an API user and key (any UUID works as the user id; generate one with `uuidgen`):
+     ```sh
+     KEY=your-primary-key; USER_ID=$(uuidgen)
+     curl -X POST https://sandbox.momodeveloper.mtn.com/v1_0/apiuser \
+       -H "X-Reference-Id: $USER_ID" -H "Ocp-Apim-Subscription-Key: $KEY" \
+       -H "Content-Type: application/json" -d '{"providerCallbackHost": "koresha.boitenge.com"}'
+     curl -X POST https://sandbox.momodeveloper.mtn.com/v1_0/apiuser/$USER_ID/apikey \
+       -H "Ocp-Apim-Subscription-Key: $KEY"        # prints {"apiKey": "..."}
+     echo $USER_ID
+     ```
+   - Set on the API: `PAYMENTS_PROVIDER=mtn_momo`, `MTN_MOMO_SUBSCRIPTION_KEY`,
+     `MTN_MOMO_API_USER` (the UUID), `MTN_MOMO_API_KEY`, and `MTN_MOMO_CURRENCY=EUR` (the sandbox only
+     accepts EUR). Leave `MTN_MOMO_BASE_URL` and `MTN_MOMO_ENVIRONMENT=sandbox` as they are.
+   - Redeploy. A **Pay with Mobile Money** button now appears on accepted repairs.
+2. **Go live:** apply to MTN Rwanda for a MoMo merchant/partner account (business registration
+   required). MTN gives you live keys, the live address (`MTN_MOMO_BASE_URL`, usually
+   `https://proxy.momoapi.mtn.com`) and the environment name (`MTN_MOMO_ENVIRONMENT`, e.g.
+   `mtnrwanda`). Set those and `MTN_MOMO_CURRENCY=RWF`, then redeploy.
+
+Refunds are sent by hand from your MoMo merchant account; then record them in **Admin → Payments**.
+`PAYMENTS_PROVIDER=test` (payments succeed instantly) is for development only and is refused when
+`APP_ENV=production`.
+
+### SMS (Africa's Talking)
+Users with a phone number get short texts for urgent events: a new quote, appointment reminders,
+a reported problem, a dispute decision and a refund. Each user can turn them off in
+**Settings → Text messages (SMS)**.
+
+1. Create an account at <https://africastalking.com>. To try it free, use the **sandbox** app:
+   `SMS_PROVIDER=africastalking`, `AFRICASTALKING_USERNAME=sandbox` and the sandbox API key; texts
+   appear in their online simulator instead of on phones.
+2. For real texts: create a live app, top up SMS credit, and set its username and API key. To show
+   "KORESHA" as the sender instead of a number, request a sender ID from Africa's Talking (takes
+   some days) and set `AFRICASTALKING_SENDER_ID=KORESHA`.
+
+`SMS_PROVIDER=log` writes the texts to the API log instead of sending them, which is handy for
+checking what would be sent.
 
 ## Good to know
 
@@ -316,9 +392,8 @@ Browser ──► koresha.boitenge.com (Vercel) ──/api/v1/*──► api.kor
 ```
 
 **1. Docker Hub** (<https://hub.docker.com>, free account):
-- **Repositories → Create repository**: name `koresha-api`. Public is fine (the image holds no
-  secrets; they stay in the server's `.env`). Private works too: then run `docker login` on the
-  server once.
+- The repository is **`boitenge/koresha`** (public: fine, the image holds no secrets; they stay
+  in the server's `.env`). If you make it private, run `docker login` on the server once.
 - **Account settings → Personal access tokens → Generate new token**, access **Read & Write**.
   Copy it: it is shown once.
 
@@ -327,13 +402,13 @@ secret**:
 - `DOCKERHUB_USERNAME`: your Docker Hub user name
 - `DOCKERHUB_TOKEN`: the token from step 1
 
-(Using another repository name than `koresha-api`? Add it under the **Variables** tab as
+(Using another repository name than `koresha`? Add it under the **Variables** tab as
 `DOCKERHUB_REPOSITORY`.)
 
 **3. Publish the image.** Every commit on `main` whose tests pass is pushed as
-`<user>/koresha-api:latest` (and `:sha-<commit>`) by `.github/workflows/docker.yml`. To publish a
+`boitenge/koresha:latest` (and `:sha-<commit>`) by `.github/workflows/docker.yml`. To publish a
 fixed version, tag it: `git tag v1.0.0 && git push origin v1.0.0` gives `:1.0.0`. You can also run
-it by hand: **Actions → Docker image → Run workflow**. Check the image on Docker Hub → `koresha-api`
+it by hand: **Actions → Docker image → Run workflow**. Check the image on Docker Hub → `koresha`
 → **Tags**.
 
 **4. The server** (Ubuntu or Debian, Docker and the Compose plugin installed: `docker compose version`):
@@ -342,7 +417,7 @@ it by hand: **Actions → Docker image → Run workflow**. Check the image on Do
 mkdir -p ~/koresha-api && cd ~/koresha-api
 curl -fsSLO https://raw.githubusercontent.com/jeromeboitenge/koresha-back/main/docker-compose.server.yml
 curl -fsSL https://raw.githubusercontent.com/jeromeboitenge/koresha-back/main/server.env.example -o .env
-nano .env        # API_IMAGE=<user>/koresha-api:latest, and copy the rest from Render → Environment
+nano .env        # API_IMAGE=boitenge/koresha:latest is preset; copy the rest from Render → Environment
 docker compose -f docker-compose.server.yml up -d
 curl http://127.0.0.1:4000/health     # {"status":"ok"} (also checks the database)
 ```
@@ -393,7 +468,7 @@ cd ~/koresha-api
 docker compose -f docker-compose.server.yml pull && docker compose -f docker-compose.server.yml up -d
 ```
 
-To roll back, set `API_IMAGE=<user>/koresha-api:sha-<older commit>` in `.env` and run `up -d`.
+To roll back, set `API_IMAGE=boitenge/koresha:sha-<older commit>` in `.env` and run `up -d`.
 Logs: `docker compose -f docker-compose.server.yml logs -f api`.
 
 **Database on the server instead of Neon** (optional): set `POSTGRES_PASSWORD` and
@@ -408,6 +483,45 @@ docker compose -f docker-compose.server.yml --profile local-db up -d
 ```
 
 Then back it up yourself (see "Useful commands" below); the GitHub backup workflow only covers Neon.
+
+---
+
+## Coolify (your Hostinger server)
+
+Coolify runs the Docker Hub image and its own PostgreSQL. In the Coolify dashboard:
+
+**1. Database.** **+ New → PostgreSQL** in the project; start it. Copy its **Postgres URL
+(internal)**: the API reaches the database inside Coolify's network, so the database needs no
+public port.
+
+**2. API.** **+ New → Docker Image**, image `boitenge/koresha`, tag `latest` (or a version such as
+`1.0.0` to pin it). Then:
+- **Network → Ports Exposes:** `4000`, and set the domain, e.g. `https://api.koresha.boitenge.com`.
+- **Health check:** path `/health`, port `4000`.
+- **Environment variables:** everything from `server.env.example` that you use, with
+  `DATABASE_URL` = the internal URL from step 1, plus `APP_ENV=production`, `COOKIE_SECURE=true`,
+  `ALLOW_DEV_TOKENS=false`, `RATE_LIMIT_ENABLED=true` and `FORWARDED_ALLOW_IPS=*`.
+- **Deploy.** The API creates the tables itself on start. If it keeps restarting, open **Logs**:
+  the first lines name the missing or wrong setting.
+
+**3. Redeploy automatically** after each merge to `main`: in the API resource, copy the **Deploy
+Webhook** URL (under Webhooks), and create an API token in **Keys & Tokens → API tokens** with the
+*deploy* permission. Add both as GitHub secrets on `koresha-back`: `COOLIFY_WEBHOOK` and
+`COOLIFY_TOKEN`. The Docker image workflow then calls Coolify after pushing `:latest`. This only
+works when the resource uses the `latest` tag.
+
+**4. Backups.** Database → **Backups**: add a daily schedule (e.g. `0 3 * * *`) and keep 14 days.
+Add an S3-compatible destination in **Storages** (Backblaze B2, Cloudflare R2, or AWS S3) and
+enable *Save to S3*, so a copy survives if the VPS is lost. Test a restore once.
+
+**5. Staging (optional).** Create a second project, `koresha-staging`, with its own PostgreSQL and
+an API resource on a `sha-…` or version tag and its own domain, e.g.
+`api-staging.koresha.boitenge.com`. Use separate `SECRET_KEY` and keys (MoMo sandbox, Africa's
+Talking sandbox), and never the live database. Try a new image there first, then move live to it.
+
+**6. Uptime.** Coolify can run Uptime Kuma (**+ New → Service → Uptime Kuma**), but put the
+monitor on another machine, or use UptimeRobot (see "Uptime alerts"), so it still alerts you when
+this server is down.
 
 ---
 

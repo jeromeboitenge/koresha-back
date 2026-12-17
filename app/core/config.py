@@ -60,6 +60,25 @@ class Settings(BaseSettings):
     email_code_max_attempts: int = 5
     email_code_resend_seconds: int = 60
 
+    # Text messages for urgent notifications (see app/services/sms.py). Empty = off.
+    sms_provider: str = ""
+    africastalking_username: str = ""  # "sandbox" for the simulator
+    africastalking_api_key: str = ""
+    africastalking_sender_id: str = ""  # optional registered sender name, e.g. KORESHA
+
+    # Mobile Money payments. Empty = off (customers pay the technician directly, as before).
+    # "mtn_momo": MTN MoMo Collection API (keys from https://momodeveloper.mtn.com or MTN Rwanda).
+    # "test": payments succeed instantly without a provider; refused in production.
+    payments_provider: str = ""
+    mtn_momo_base_url: str = "https://sandbox.momodeveloper.mtn.com"
+    mtn_momo_subscription_key: str = ""  # Ocp-Apim-Subscription-Key of the Collection product
+    mtn_momo_api_user: str = ""  # API user (a UUID)
+    mtn_momo_api_key: str = ""
+    # "sandbox" while testing; MTN gives the live value (e.g. "mtnrwanda") when the account goes live.
+    mtn_momo_environment: str = "sandbox"
+    # The sandbox only accepts EUR; live Rwanda accounts use RWF.
+    mtn_momo_currency: str = "RWF"
+
     # Profile photos: cloudinary://<api_key>:<api_secret>@<cloud_name> (from the Cloudinary dashboard).
     cloudinary_url: str = ""
     photo_max_bytes: int = 2_000_000
@@ -96,6 +115,18 @@ class Settings(BaseSettings):
                 raise ValueError("COOKIE_SECURE must be true in production")
             if self.allow_dev_tokens:
                 raise ValueError("ALLOW_DEV_TOKENS must be false in production")
+            if self.payments_provider == "test":
+                raise ValueError("PAYMENTS_PROVIDER=test is for development only")
+        if self.sms_provider not in ("", "log", "africastalking"):
+            raise ValueError("SMS_PROVIDER must be empty, log or africastalking")
+        if self.sms_provider == "africastalking" and not (self.africastalking_username and self.africastalking_api_key):
+            raise ValueError("SMS_PROVIDER=africastalking needs AFRICASTALKING_USERNAME and AFRICASTALKING_API_KEY")
+        if self.payments_provider not in ("", "test", "mtn_momo"):
+            raise ValueError("PAYMENTS_PROVIDER must be empty, test or mtn_momo")
+        if self.payments_provider == "mtn_momo" and not (
+            self.mtn_momo_subscription_key and self.mtn_momo_api_user and self.mtn_momo_api_key
+        ):
+            raise ValueError("PAYMENTS_PROVIDER=mtn_momo needs MTN_MOMO_SUBSCRIPTION_KEY, MTN_MOMO_API_USER and MTN_MOMO_API_KEY")
         return self
 
     @property

@@ -13,7 +13,7 @@ from app.models import ServiceCategory, TechnicianProfile, User
 
 # Device label of a support-view session, so the person sees it in their list of signed-in devices.
 SUPPORT_VIEW_AGENT = "Koresha support (read-only)"
-DEFAULT_PREFERENCES = {"requestUpdates": True, "messages": True, "reminders": True, "marketing": False}
+DEFAULT_PREFERENCES = {"requestUpdates": True, "messages": True, "reminders": True, "sms": True, "marketing": False}
 # No look-alike characters (0/o, 1/l/i), so a password read out over the phone is typed right.
 _PASSWORD_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 
