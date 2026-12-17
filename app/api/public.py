@@ -7,7 +7,7 @@ from sqlalchemy.orm import selectinload
 
 from app import schemas as s
 from app.core.deps import DB
-from app.core.enums import AccountStatus, RequestStatus, VerificationStatus
+from app.core.enums import AccountStatus, RequestStatus, ServiceMode, VerificationStatus
 from app.core.security import aware
 from app.models import RepairRequest, ServiceCategory, TechnicianProfile, User
 from app.services.availability import availability
@@ -75,6 +75,7 @@ def list_technicians(
     min_rating: float = Query(default=0, alias="minRating", ge=0, le=5),
     verified_only: bool = Query(default=False, alias="verifiedOnly"),
     available_today: bool = Query(default=False, alias="availableToday"),
+    mode: ServiceMode | None = Query(default=None, description="Only technicians offering this service mode"),
     sort: Sort = "recommended",
     limit: int = Query(default=24, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -96,6 +97,11 @@ def list_technicians(
     # PostgreSQL and SQLite; the marketplace is small enough that this stays cheap.
     if category and category != "all":
         techs = [t for t in techs if category in (t.category_slugs or [])]
+    if mode is not None:
+        techs = [t for t in techs if mode.value in (t.service_modes or [])]
+        if mode != ServiceMode.IN_SHOP and lat is not None and lng is not None:
+            # Home visits and pickups: drop technicians whose stated travel area doesn't reach the visitor.
+            techs = [t for t in techs if not (t.has_location and t.service_radius_km) or within_radius(t, lat, lng)]
     if q and q.strip():
         needle = q.strip().lower()
 
@@ -132,6 +138,10 @@ def list_technicians(
         cards.sort(key=lambda c: recommended_score(c, mean), reverse=True)
     cards.sort(key=lambda c: c.sample)  # stable: real technicians first, each group in the chosen order
     return s.Page(items=cards[offset : offset + limit], total=len(cards), limit=limit, offset=offset)
+
+
+def within_radius(tech: TechnicianProfile, lat: float, lng: float) -> bool:
+    return distance_km(lat, lng, tech.latitude, tech.longitude) <= (tech.service_radius_km or 0)
 
 
 @router.get("/technicians/{slug}", response_model=s.TechnicianDetailOut)
