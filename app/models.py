@@ -222,6 +222,16 @@ class TechnicianProfile(TimestampMixin, Base):
     longitude: Mapped[float | None] = mapped_column(Float)
     location_accuracy_m: Mapped[float | None] = mapped_column(Float)
     location_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # How far the technician travels for on-site visits and pickups (km); null = not stated.
+    service_radius_km: Mapped[int | None] = mapped_column(Integer)
+    # Measured from real activity by app.services.stats (null until there is enough of it):
+    # median minutes to first reply, share of requests answered within a day, and reliability
+    # (1 minus the share of accepted jobs that ended in a technician cancellation, a late
+    # appointment cancellation or a lost dispute).
+    response_minutes: Mapped[int | None] = mapped_column(Integer)
+    response_rate: Mapped[float | None] = mapped_column(Float)
+    reliability: Mapped[float | None] = mapped_column(Float)
+    stats_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     user: Mapped[User] = relationship(back_populates="technician", lazy="joined")
     services: Mapped[list[TechnicianService]] = relationship(
@@ -307,6 +317,10 @@ class RepairRequest(TimestampMixin, Base):
     quote_responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The technician's warranty when the job was completed, so later profile changes don't alter it.
     warranty_days: Mapped[int | None] = mapped_column(Integer)
+    # Requests sent together to several technicians to compare quotes share a group id.
+    group_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    # When the customer was asked to review the finished repair (sent once).
+    review_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     customer: Mapped[User] = relationship(foreign_keys=[customer_id], lazy="joined")
     technician: Mapped[TechnicianProfile] = relationship(foreign_keys=[technician_id], lazy="joined")
@@ -399,6 +413,8 @@ class Appointment(TimestampMixin, Base):
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
     # Set once the "within 24 hours" email has gone out, so each appointment is reminded only once.
     reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The technician cancelled it less than 24 hours before it started (counts against reliability).
+    late_cancel_by_technician: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     request: Mapped[RepairRequest] = relationship(lazy="joined")
 
@@ -463,6 +479,8 @@ class Review(TimestampMixin, Base):
     replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[ReviewStatus] = mapped_column(enum_type(ReviewStatus, "review_status"), nullable=False, default=ReviewStatus.VISIBLE)
     flag_reason: Mapped[str | None] = mapped_column(String(300))
+    # Up to three photo URLs of the repaired device, added by the reviewer.
+    photos: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
 
     customer: Mapped[User] = relationship(lazy="joined")
     technician: Mapped[TechnicianProfile] = relationship(lazy="joined")
