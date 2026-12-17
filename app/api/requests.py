@@ -1,3 +1,5 @@
+import uuid
+
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from sqlalchemy import select
 
@@ -23,6 +25,7 @@ from app.models import (
     RequestPhoto,
     RequestUpdate,
     Review,
+    ServiceCategory,
     TechnicianProfile,
     TechnicianService,
     User,
@@ -42,6 +45,7 @@ from app.services.core import (
 from app.services.media import MediaUploadError, parse_photo, store_request_photo
 from app.services.reminders import format_when, is_urgent, request_details
 from app.services.samples import ensure_bookable
+from app.services.stats import refresh_technician_stats
 
 router = APIRouter(prefix="/requests", tags=["repair requests"])
 
@@ -57,6 +61,7 @@ CUSTOMER_TRANSITIONS = {
 }
 FINISHED = (RequestStatus.COMPLETED, RequestStatus.CANCELLED, RequestStatus.DECLINED)
 QUOTABLE = (RequestStatus.PENDING, RequestStatus.ACCEPTED, RequestStatus.IN_PROGRESS)
+CHOOSABLE = (RequestStatus.PENDING, RequestStatus.ACCEPTED)
 MAX_PHOTOS = 8
 STATUS_STEP = {RequestStatus.ACCEPTED: 1, RequestStatus.IN_PROGRESS: 2, RequestStatus.COMPLETED: 5}
 STATUS_TEXT = {
@@ -88,29 +93,27 @@ def ensure_conversation(db: DB, req: RepairRequest) -> Conversation:
     return conv
 
 
-@router.post("", response_model=s.RequestOut, status_code=status.HTTP_201_CREATED)
-@limiter.limit("20/hour")
-def create_request(request: Request, data: s.RequestCreateIn, user: VerifiedCustomer, db: DB):
-    tech = db.scalar(select(TechnicianProfile).where(TechnicianProfile.slug == data.technician_id))
+def _bookable_technician(db: DB, slug: str) -> TechnicianProfile:
+    tech = db.scalar(select(TechnicianProfile).where(TechnicianProfile.slug == slug))
     if tech is None or tech.verification_status not in LISTED_STATUSES or tech.user.status != AccountStatus.ACTIVE:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
     ensure_bookable(tech.user)
-    if data.service_mode.value not in (tech.service_modes or []):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "This technician does not offer that service mode")
+    return tech
 
-    service = None
-    if data.service_id:
-        service = db.get(TechnicianService, parse_uuid(data.service_id, "Service"))
-    if service is None:
-        service = db.scalar(
-            select(TechnicianService).where(TechnicianService.technician_id == tech.id, TechnicianService.name == data.service_name)
-        )
-    if service is not None and service.technician_id != tech.id:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Service does not belong to this technician")
-    if data.preferred_at is not None and aware(data.preferred_at) < utcnow():
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Preferred time must be in the future")
 
-    category = (service.category_slug if service else None) or (tech.category_slugs or ["general-maintenance"])[0]
+def _open_request(
+    db: DB,
+    user: User,
+    tech: TechnicianProfile,
+    *,
+    service: TechnicianService | None,
+    service_name: str,
+    category: str,
+    data: s.RequestCreateIn | s.RequestGroupIn,
+    group_size: int = 1,
+    group_id: uuid.UUID | None = None,
+) -> RepairRequest:
+    """Create one request with its first update, conversation and notification (no commit)."""
     req = with_unique_number(
         db,
         RepairRequest,
@@ -119,7 +122,7 @@ def create_request(request: Request, data: s.RequestCreateIn, user: VerifiedCust
             customer_id=user.id,
             technician_id=tech.id,
             service_id=service.id if service else None,
-            service_name=service.name if service else data.service_name,
+            service_name=service_name,
             category_slug=category,
             device=data.device,
             issue=data.issue,
@@ -129,6 +132,7 @@ def create_request(request: Request, data: s.RequestCreateIn, user: VerifiedCust
             contact_name=data.contact_name,
             contact=data.contact,
             estimate_cents=service.price_cents if service else 0,
+            group_id=group_id,
         ),
     )
     db.add(
@@ -149,6 +153,7 @@ def create_request(request: Request, data: s.RequestCreateIn, user: VerifiedCust
     )
     conv.last_message_at = utcnow()
     urgent = is_urgent(req.preferred_at)
+    comparing = f" {user.first_name} is comparing quotes from {group_size} technicians: reply with yours soon." if group_size > 1 else ""
     notify(
         db,
         tech.user_id,
@@ -158,11 +163,38 @@ def create_request(request: Request, data: s.RequestCreateIn, user: VerifiedCust
             f"{user.first_name} needs a {req.service_name} for their {req.device} by {format_when(req.preferred_at)}. "
             "Accept or decline it soon."
             if urgent and req.preferred_at
-            else f"{req.device} · {req.service_name}"
-        ),
+            else f"{req.device} · {req.service_name}."
+        )
+        + comparing,
         "/technician/dashboard?section=jobs",
         email=urgent,
         details=request_details(req) if urgent else (),
+    )
+    return req
+
+
+@router.post("", response_model=s.RequestOut, status_code=status.HTTP_201_CREATED)
+@limiter.limit("20/hour")
+def create_request(request: Request, data: s.RequestCreateIn, user: VerifiedCustomer, db: DB):
+    tech = _bookable_technician(db, data.technician_id)
+    if data.service_mode.value not in (tech.service_modes or []):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "This technician does not offer that service mode")
+
+    service = None
+    if data.service_id:
+        service = db.get(TechnicianService, parse_uuid(data.service_id, "Service"))
+    if service is None:
+        service = db.scalar(
+            select(TechnicianService).where(TechnicianService.technician_id == tech.id, TechnicianService.name == data.service_name)
+        )
+    if service is not None and service.technician_id != tech.id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Service does not belong to this technician")
+    if data.preferred_at is not None and aware(data.preferred_at) < utcnow():
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Preferred time must be in the future")
+
+    category = (service.category_slug if service else None) or (tech.category_slugs or ["general-maintenance"])[0]
+    req = _open_request(
+        db, user, tech, service=service, service_name=service.name if service else data.service_name, category=category, data=data
     )
     log_activity(
         db,
@@ -171,6 +203,107 @@ def create_request(request: Request, data: s.RequestCreateIn, user: VerifiedCust
         f"{user.name} requested {req.service_name} from {tech.user.name}.",
         ActivityTone.BRAND,
         user.id,
+    )
+    db.commit()
+    db.refresh(req)
+    return request_out(db, req, user)
+
+
+@router.post("/compare", response_model=list[s.RequestOut], status_code=status.HTTP_201_CREATED)
+@limiter.limit("10/hour")
+def compare_quotes(request: Request, data: s.RequestGroupIn, user: VerifiedCustomer, db: DB):
+    """Send one repair to up to three technicians; each can reply with a quote, and the customer
+    picks one (the others are then closed)."""
+    slugs = list(dict.fromkeys(data.technician_ids))
+    category = db.scalar(select(ServiceCategory).where(ServiceCategory.slug == data.category, ServiceCategory.is_active))
+    if category is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Choose a repair category")
+    if data.preferred_at is not None and aware(data.preferred_at) < utcnow():
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Preferred time must be in the future")
+    techs = [_bookable_technician(db, slug) for slug in slugs]
+    for tech in techs:
+        if data.service_mode.value not in (tech.service_modes or []):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, f"{tech.user.name} does not offer {data.service_mode.value.lower()} repairs"
+            )
+    group_id = uuid.uuid4() if len(techs) > 1 else None
+    reqs = [
+        _open_request(
+            db,
+            user,
+            tech,
+            service=None,
+            service_name=f"{category.short_name} repair",
+            category=category.slug,
+            data=data,
+            group_size=len(techs),
+            group_id=group_id,
+        )
+        for tech in techs
+    ]
+    names = ", ".join(t.user.name for t in techs)
+    log_activity(db, "request.compare", "Quotes requested", f"{user.name} asked {names} for quotes.", ActivityTone.BRAND, user.id)
+    db.commit()
+    return requests_out(db, reqs, user)
+
+
+def _close_siblings(db: DB, req: RepairRequest, user: User) -> None:
+    """The customer picked `req`: close the other open requests of its group (no commit)."""
+    if req.group_id is None:
+        return
+    siblings = db.scalars(
+        select(RepairRequest).where(
+            RepairRequest.group_id == req.group_id,
+            RepairRequest.id != req.id,
+            RepairRequest.status.in_(CHOOSABLE),
+        )
+    ).unique()
+    now = utcnow()
+    for other in siblings:
+        other.status = RequestStatus.CANCELLED
+        other.cancelled_at = now
+        if other.quote_status == QuoteStatus.PENDING:
+            other.quote_status = QuoteStatus.EXPIRED
+        db.add(
+            RequestUpdate(
+                request_id=other.id,
+                author_id=user.id,
+                status=RequestStatus.CANCELLED,
+                text=f"{user.first_name} chose another technician for this repair.",
+            )
+        )
+        notify(
+            db,
+            other.technician.user_id,
+            NotificationKind.REQUEST,
+            f"{user.first_name} chose another technician",
+            f"{other.code} · {other.device}. Thanks for replying: quick quotes win more jobs.",
+            "/technician/dashboard?section=jobs",
+        )
+
+
+@router.post("/{request_id}/choose", response_model=s.RequestOut)
+def choose_technician(request_id: str, user: VerifiedCustomer, db: DB):
+    """Pick this technician from a group of quote requests; the others are closed."""
+    req = load_request(db, request_id, user)
+    if req.customer_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
+    others_open = req.group_id is not None and db.scalar(
+        select(RepairRequest.id).where(
+            RepairRequest.group_id == req.group_id, RepairRequest.id != req.id, RepairRequest.status.in_(CHOOSABLE)
+        )
+    )
+    if not others_open or req.status not in CHOOSABLE:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This request is not waiting for your choice")
+    _close_siblings(db, req, user)
+    db.add(RequestUpdate(request_id=req.id, author_id=user.id, text=f"You chose {req.technician.user.first_name} for this repair."))
+    notify(
+        db,
+        req.technician.user_id,
+        NotificationKind.REQUEST,
+        f"{user.first_name} chose you for {req.code}",
+        f"{req.device} · {req.service_name}",
+        "/technician/dashboard?section=jobs",
     )
     db.commit()
     db.refresh(req)
@@ -237,6 +370,9 @@ def change_status(request_id: str, data: s.RequestStatusIn, user: CurrentUser, d
     actor = "You" if is_customer else user.name
     text = data.note or f"{actor} {STATUS_TEXT[data.status]}."
     db.add(RequestUpdate(request_id=req.id, author_id=user.id, text=text, status=data.status))
+    if is_tech:
+        db.flush()
+        refresh_technician_stats(db, req.technician)
 
     if is_customer:
         notify(
@@ -366,6 +502,8 @@ def send_quote(request_id: str, data: s.QuoteIn, user: CurrentUser, db: DB):
     req.quote_responded_at = None
     price = currency.money_label(req.quote_cents)
     db.add(RequestUpdate(request_id=req.id, author_id=user.id, text=f"{user.first_name} sent a quote: {price}."))
+    db.flush()
+    refresh_technician_stats(db, req.technician)
     notify(
         db,
         req.customer_id,
@@ -395,6 +533,7 @@ def respond_to_quote(request_id: str, data: s.QuoteResponseIn, user: VerifiedCus
     req.quote_responded_at = utcnow()
     if data.accept:
         req.estimate_cents = req.quote_cents
+        _close_siblings(db, req, user)
     verb = "accepted" if data.accept else "declined"
     db.add(RequestUpdate(request_id=req.id, author_id=user.id, text=f"You {verb} the quote of {price}."))
     notify(
