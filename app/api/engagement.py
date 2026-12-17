@@ -40,6 +40,7 @@ from app.services.core import (
     review_out,
     technician_card,
 )
+from app.services.media import MediaUploadError, parse_photo, store_review_photo
 from app.services.reminders import appointment_details, format_when, is_urgent
 from app.services.samples import ensure_bookable
 
@@ -163,6 +164,8 @@ def update_appointment(appointment_id: str, data: s.AppointmentUpdateIn, user: C
     if data.status is not None:
         appt.status = data.status
         change = data.status.value
+        if data.status == AppointmentStatus.CANCELLED and is_tech and was_urgent:
+            appt.late_cancel_by_technician = True  # counts against reliability
     if not change:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Nothing to update")
     other_id = req.customer_id if is_tech else req.technician.user_id
@@ -466,6 +469,47 @@ def reply_to_review(review_id: str, data: s.ReplyIn, user: CurrentUser, db: DB):
     review.reply = data.reply.strip()
     review.replied_at = utcnow()
     notify(db, review.customer_id, NotificationKind.REVIEW, f"{user.name} replied to your review", review.reply[:200])
+    db.commit()
+    db.refresh(review)
+    return review_out(review)
+
+
+MAX_REVIEW_PHOTOS = 3
+REVIEW_PHOTO_DAYS = 30
+
+
+@router.post("/reviews/{review_id}/photos", response_model=s.ReviewOut, status_code=status.HTTP_201_CREATED)
+@limiter.limit("20/hour")
+def add_review_photo(request: Request, review_id: str, data: s.PhotoIn, user: CurrentUser, db: DB):
+    """The reviewer adds a photo of the repaired device to their review (up to three)."""
+    review = db.get(Review, parse_uuid(review_id, "Review"))
+    if review is None or review.customer_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Review not found")
+    if aware(review.created_at) < utcnow() - timedelta(days=REVIEW_PHOTO_DAYS):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Photos can be added within {REVIEW_PHOTO_DAYS} days of the review")
+    photos = list(review.photos or [])
+    if len(photos) >= MAX_REVIEW_PHOTOS:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"A review can have up to {MAX_REVIEW_PHOTOS} photos")
+    photo = parse_photo(data.image)
+    try:
+        url = store_review_photo(str(review.id), f"{len(photos) + 1}-{int(utcnow().timestamp())}", photo)
+    except MediaUploadError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "We couldn't save the photo right now. Try again shortly.") from exc
+    review.photos = [*photos, url]
+    db.commit()
+    db.refresh(review)
+    return review_out(review)
+
+
+@router.delete("/reviews/{review_id}/photos/{index}", response_model=s.ReviewOut)
+def delete_review_photo(review_id: str, index: int, user: CurrentUser, db: DB):
+    review = db.get(Review, parse_uuid(review_id, "Review"))
+    if review is None or (review.customer_id != user.id and user.role != UserRole.ADMIN):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Review not found")
+    photos = list(review.photos or [])
+    if not 0 <= index < len(photos):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Photo not found")
+    review.photos = photos[:index] + photos[index + 1 :]
     db.commit()
     db.refresh(review)
     return review_out(review)
