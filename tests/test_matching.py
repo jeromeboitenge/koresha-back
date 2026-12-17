@@ -99,7 +99,7 @@ def test_review_request_is_sent_once_a_day_after_completion(client, customer, te
         assert send_review_requests(db) == 1
         assert send_review_requests(db) == 0
     notes = client.get(f"{API}/notifications", headers=customer).json()
-    assert any(n["link"] == f"/customer/dashboard?section=requests&review={rid}" for n in notes)
+    assert any(n["link"] == f"/customer/dashboard?section=reviews&review={rid}" for n in notes)
 
 
 def test_no_review_request_after_a_review(client, customer, technician):
