@@ -83,6 +83,11 @@ def store_request_photo(request_id: str, photo_id: str, photo: Photo) -> str:
     return _store(photo, f"koresha/requests/{request_id}", photo_id, "c_limit,w_1600,h_1600,q_auto,f_auto")
 
 
+def store_review_photo(review_id: str, photo_id: str, photo: Photo) -> str:
+    """Store a customer's photo of the repaired device, shown with their review."""
+    return _store(photo, f"koresha/reviews/{review_id}", photo_id, "c_limit,w_1600,h_1600,q_auto,f_auto")
+
+
 def _store(photo: Photo, folder: str, public_id: str, transformation: str) -> str:
     credentials = _cloudinary_credentials()
     if credentials is None:
