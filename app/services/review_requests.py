@@ -24,7 +24,7 @@ STOP_AFTER = timedelta(days=14)
 
 
 def review_link(req: RepairRequest) -> str:
-    return f"/customer/dashboard?section=requests&review={req.id}"
+    return f"/customer/dashboard?section=reviews&review={req.id}"
 
 
 def send_review_requests(db: Session, now: datetime | None = None) -> int:
