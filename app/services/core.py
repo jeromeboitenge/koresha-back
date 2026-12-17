@@ -42,7 +42,9 @@ from app.services import currency
 from app.services.availability import working_hours
 from app.services.notify_email import PendingEmail, queue_email
 from app.services.push import PendingPush, queue_push
+from app.services.ranking import badges
 from app.services.samples import bookable, is_sample
+from app.services.stats import response_label
 
 log = logging.getLogger("koresha.core")
 
@@ -245,6 +247,7 @@ def review_out(review: Review) -> s.ReviewOut:
         device=review.device,
         comment=review.comment,
         reply=review.reply,
+        photos=list(review.photos or []),
         request_id=str(review.request_id) if review.request_id else None,
         technician_id=review.technician.slug,
         technician_name=review.technician.user.name,
@@ -266,7 +269,12 @@ def _card_fields(tech: TechnicianProfile) -> dict:
         review_count=tech.review_count,
         experience_years=tech.years_experience,
         completed_jobs=tech.completed_jobs,
-        response_time=tech.response_time,
+        response_time=response_label(tech.response_minutes) or tech.response_time,
+        response_minutes=tech.response_minutes,
+        response_rate=tech.response_rate,
+        badges=badges(float(tech.rating_average or 0), tech.review_count, tech.completed_jobs, tech.response_minutes, tech.response_rate),
+        service_radius_km=tech.service_radius_km,
+        reliability=tech.reliability,
         categories=list(tech.category_slugs or []),
         specialization=tech.specialization,
         skills=list(tech.skills or []),
@@ -337,7 +345,24 @@ def requests_out(db: Session, reqs: list[RepairRequest], viewer: User) -> list[s
     if ids:
         for p in db.scalars(select(Payment).where(Payment.request_id.in_(ids)).order_by(Payment.created_at, Payment.number)).unique():
             payments[p.request_id] = p
-    return [_request_out(r, viewer, r.id in reviewed, conversations.get(r.id), latest.get(r.id), payments.get(r.id)) for r in reqs]
+    group_ids = {r.group_id for r in reqs if r.group_id}
+    groups: dict[uuid.UUID, list[RequestStatus]] = {}
+    if group_ids:
+        for gid, st in db.execute(select(RepairRequest.group_id, RepairRequest.status).where(RepairRequest.group_id.in_(group_ids))):
+            groups.setdefault(gid, []).append(st)
+    out = []
+    for r in reqs:
+        item = _request_out(r, viewer, r.id in reviewed, conversations.get(r.id), latest.get(r.id), payments.get(r.id))
+        if r.group_id:
+            statuses = groups.get(r.group_id, [])
+            item.group_id = str(r.group_id)
+            item.group_size = len(statuses)
+            item.group_open = sum(st in OPEN_STATUSES for st in statuses) > 1 and r.status in OPEN_STATUSES
+        out.append(item)
+    return out
+
+
+OPEN_STATUSES = (RequestStatus.PENDING, RequestStatus.ACCEPTED, RequestStatus.IN_PROGRESS)
 
 
 def request_out(db: Session, req: RepairRequest, viewer: User) -> s.RequestOut:
