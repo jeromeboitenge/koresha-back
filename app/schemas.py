@@ -348,6 +348,33 @@ class DisputeOut(Schema):
     created_at: datetime
 
 
+class TechnicianReportRow(Schema):
+    slug: str
+    name: str
+    requests: int
+    completed: int
+    gross: float
+    rating: float
+    average_accept_hours: float | None
+    disputes: int
+
+
+class ReportOut(Schema):
+    days: int
+    requests: int
+    completed: int
+    completion_rate: float
+    cancellation_rate: float
+    gross_volume: float
+    platform_fees: float
+    average_job_value: float
+    average_accept_hours: float | None
+    disputes: int
+    dispute_rate: float
+    payments_collected: float
+    technicians: list[TechnicianReportRow]
+
+
 class PaymentsConfigOut(Schema):
     enabled: bool
     provider: str
