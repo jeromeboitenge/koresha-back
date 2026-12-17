@@ -212,6 +212,7 @@ class ServiceItemOut(Schema):
 
 class ReviewOut(Schema):
     id: str
+    photos: list[str] = []
     author: str
     author_initials: str
     rating: int
@@ -251,6 +252,15 @@ class TechnicianCardOut(Schema):
     sample: bool = False
     # False for samples on the live site: they can't be booked or messaged.
     bookable: bool = True
+    # Measured from real replies (app.services.stats); null until there is enough activity.
+    response_minutes: int | None = None
+    response_rate: float | None = None
+    # Earned automatically: "top_rated", "fast_responder", "repairs_100".
+    badges: list[str] = []
+    # How far the technician travels for on-site visits and pickups.
+    service_radius_km: int | None = None
+    # Used for ranking only; not published.
+    reliability: float | None = Field(default=None, exclude=True)
 
 
 class WorkingHoursIn(Schema):
@@ -298,6 +308,20 @@ class RequestCreateIn(Schema):
     technician_id: str = Field(min_length=1, max_length=180, description="Technician slug")
     service_id: str | None = None
     service_name: Text160
+    device: Text160
+    issue: str = Field(min_length=10, max_length=5000)
+    service_mode: ServiceMode
+    preferred_at: datetime | None = None
+    contact_name: Text160
+    contact: str = Field(min_length=5, max_length=320)
+    location: str | None = Field(default=None, max_length=160)
+
+
+class RequestGroupIn(Schema):
+    """One repair sent to up to three technicians, to compare their quotes and pick one."""
+
+    technician_ids: list[str] = Field(min_length=1, max_length=3, description="Technician slugs")
+    category: str = Field(min_length=1, max_length=100)
     device: Text160
     issue: str = Field(min_length=10, max_length=5000)
     service_mode: ServiceMode
@@ -491,6 +515,11 @@ class RequestOut(Schema):
     can_dispute: bool = False
     # The latest Mobile Money payment for this repair, if any.
     payment: PaymentOut | None = None
+    # Sent to several technicians at once to compare quotes: how many, and whether the customer
+    # still has to pick one (more than one of them is still open).
+    group_id: str | None = None
+    group_size: int = 1
+    group_open: bool = False
 
 
 class RequestStatusIn(Schema):
@@ -620,11 +649,13 @@ class TechnicianSelfUpdateIn(Schema):
     instant_booking: bool | None = None
     next_available: str | None = Field(default=None, max_length=80)
     warranty_days: int | None = Field(default=None, ge=0, le=730)
+    service_radius_km: int | None = Field(default=None, ge=1, le=300)
 
     @model_validator(mode="after")
     def no_null_required_fields(self):
-        """Omit a field to keep it; only business_name can be cleared with null (the others are required)."""
-        cleared = [name for name in self.model_fields_set if name != "business_name" and getattr(self, name) is None]
+        """Omit a field to keep it; business_name and service_radius_km can be cleared with null."""
+        optional = ("business_name", "service_radius_km")
+        cleared = [name for name in self.model_fields_set if name not in optional and getattr(self, name) is None]
         if cleared:
             raise ValueError(f"{', '.join(sorted(cleared))} cannot be empty")
         return self
