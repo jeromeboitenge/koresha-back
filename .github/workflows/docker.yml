@@ -6,6 +6,11 @@
 #   DOCKERHUB_TOKEN     a Docker Hub personal access token with Read & Write access
 # Optional repository variable DOCKERHUB_REPOSITORY (default: koresha, i.e. boitenge/koresha).
 #
+# Optional: redeploy on Coolify once a new :latest image is pushed. Add two more secrets:
+#   COOLIFY_WEBHOOK  Coolify → the API resource → Webhooks → "Deploy Webhook" URL
+#   COOLIFY_TOKEN    Coolify → Keys & Tokens → API tokens, with the "deploy" permission
+# Without them the image is still pushed; redeploy by hand in Coolify.
+#
 # Tags pushed:
 #   latest          every commit on main, once the CI workflow has passed
 #   1.2.0           when you push a git tag v1.2.0
@@ -90,3 +95,17 @@ jobs:
             org.opencontainers.image.created=${{ steps.tags.outputs.created }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Redeploy on Coolify
+        # Only for :latest (main). Coolify must use the :latest tag for this to pick up the build.
+        if: github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && github.ref_name == 'main')
+        env:
+          WEBHOOK: ${{ secrets.COOLIFY_WEBHOOK }}
+          TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+        run: |
+          if [ -z "$WEBHOOK" ] || [ -z "$TOKEN" ]; then
+            echo "::notice::COOLIFY_WEBHOOK / COOLIFY_TOKEN not set: skipping the Coolify redeploy."
+            exit 0
+          fi
+          curl --fail-with-body --silent --show-error --max-time 60 \
+            -H "Authorization: Bearer $TOKEN" "$WEBHOOK"
