@@ -9,6 +9,7 @@ from sqlalchemy import select
 from test_workflows import _new_request
 
 from app.core.db import SessionLocal
+from app.core.enums import AppointmentStatus
 from app.core.security import utcnow
 from app.models import Appointment, RepairRequest, TechnicianProfile
 from app.services.ranking import badges
@@ -99,7 +100,7 @@ def test_review_request_is_sent_once_a_day_after_completion(client, customer, te
         assert send_review_requests(db) == 1
         assert send_review_requests(db) == 0
     notes = client.get(f"{API}/notifications", headers=customer).json()
-    assert any(n["link"] == f"/customer/dashboard?section=requests&review={rid}" for n in notes)
+    assert any(n["link"] == f"/customer/dashboard?section=reviews&review={rid}" for n in notes)
 
 
 def test_no_review_request_after_a_review(client, customer, technician):
@@ -152,6 +153,13 @@ def test_reliability_counts_cancellations_and_late_appointment_cancels(client, c
         client.post(f"{API}/requests/{rid}/status", headers=technician, json={"status": "accepted"})
         rids.append(rid)
     client.post(f"{API}/requests/{rids[0]}/status", headers=technician, json={"status": "cancelled"})
+    # Free the technician's seeded bookings, which clash with "in five hours" at some times of day.
+    with SessionLocal() as db:
+        seeded = select(Appointment).join(RepairRequest, RepairRequest.id == Appointment.request_id)
+        seeded = seeded.join(TechnicianProfile, TechnicianProfile.id == RepairRequest.technician_id)
+        for booked in db.scalars(seeded.where(TechnicianProfile.slug == "marcus-vance", Appointment.status == AppointmentStatus.SCHEDULED)):
+            booked.status = AppointmentStatus.CANCELLED
+        db.commit()
     soon = datetime.now(UTC) + timedelta(hours=5)
     soon = soon.replace(minute=0, second=0, microsecond=0)
     appt = client.post(
