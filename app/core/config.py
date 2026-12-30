@@ -27,6 +27,14 @@ class Settings(BaseSettings):
     # A completed repair counts towards the technician's balance once the customer confirms it, or
     # automatically this many days after completion if the customer doesn't respond.
     auto_confirm_days: int = 3
+    # Koresha can only pay out money it collected. Jobs paid in cash went straight to the technician.
+    cash_jobs_withdrawable: bool = False
+    # Withdrawals pause this long after the payout account changes, so its owner can react to the alert.
+    payout_change_hold_hours: int = 24
+    # Hold reviews that look fake until an administrator checks them (app.services.review_checks).
+    review_checks_enabled: bool = True
+    # Administrators must turn on two-factor sign-in before using the admin tools.
+    require_admin_two_factor: bool = False
     # Seeded @demo.koresha accounts share a public password. In production they can't sign in
     # unless this is set (for a temporary demo deployment only).
     allow_demo_logins: bool = False

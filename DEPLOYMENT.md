@@ -622,3 +622,15 @@ Put the backup command in a daily cron job and copy the files off the server. Th
 time here, so appointment reminders go out without cron-job.org (step 8 is optional). If you
 change `SITE_URL` or `GOOGLE_SITE_VERIFICATION`, rebuild with `up -d --build`: they are built into
 the website.
+
+## Trust and safety settings
+All optional, set as environment variables in Render:
+
+- `REQUIRE_ADMIN_TWO_FACTOR=true`: administrators must turn on two-factor sign-in before using the admin
+  tools. Turn it on for your own account first (Settings → Two-factor sign-in).
+- `CASH_JOBS_WITHDRAWABLE` (default `false`): only repairs paid through Koresha reach a technician's balance.
+- `PAYOUT_CHANGE_HOLD_HOURS` (default `24`): how long withdrawals pause after a payout account changes.
+- `REVIEW_CHECKS_ENABLED` (default `true`): hold reviews that look fake until an administrator checks them.
+
+Changing `SECRET_KEY` makes everyone's authenticator codes stop working (recovery codes still work), so
+change it before people start using two-factor sign-in.

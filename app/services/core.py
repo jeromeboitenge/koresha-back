@@ -47,6 +47,7 @@ from app.services.push import PendingPush, queue_push
 from app.services.ranking import badges
 from app.services.samples import bookable, is_sample
 from app.services.stats import response_label
+from app.services.trust import trust_of
 
 log = logging.getLogger("koresha.core")
 
@@ -185,7 +186,7 @@ def announce_if_onboarded(db: Session, tech: TechnicianProfile, was_complete: bo
 def recalculate_rating(db: Session, technician: TechnicianProfile) -> None:
     row = db.execute(
         select(func.count(Review.id), func.avg(Review.rating)).where(
-            Review.technician_id == technician.id, Review.status != ReviewStatus.HIDDEN
+            Review.technician_id == technician.id, Review.status != ReviewStatus.HIDDEN, Review.held.is_(False)
         )
     ).one()
     technician.review_count = row[0] or 0
@@ -196,7 +197,7 @@ def rating_breakdown(db: Session, technician_id: uuid.UUID) -> list[int]:
     counts = dict(
         db.execute(
             select(Review.rating, func.count(Review.id))
-            .where(Review.technician_id == technician_id, Review.status != ReviewStatus.HIDDEN)
+            .where(Review.technician_id == technician_id, Review.status != ReviewStatus.HIDDEN, Review.held.is_(False))
             .group_by(Review.rating)
         ).all()
     )
@@ -224,6 +225,7 @@ def user_out(user: User) -> s.UserOut:
         technician_slug=tech.slug if tech else None,
         verification_status=tech.verification_status if tech else None,
         preferences=user.preferences or {},
+        two_factor_enabled=user.two_factor_enabled_at is not None,
         created_at=user.created_at,
     )
 
@@ -297,12 +299,13 @@ def technician_card(tech: TechnicianProfile) -> s.TechnicianCardOut:
 def technician_detail(db: Session, tech: TechnicianProfile, review_limit: int = 20) -> dict:
     reviews = db.scalars(
         select(Review)
-        .where(Review.technician_id == tech.id, Review.status != ReviewStatus.HIDDEN)
+        .where(Review.technician_id == tech.id, Review.status != ReviewStatus.HIDDEN, Review.held.is_(False))
         .order_by(Review.created_at.desc())
         .limit(review_limit)
     ).all()
     return dict(
         **_card_fields(tech),
+        trust=trust_of(tech),
         latitude=tech.latitude,
         longitude=tech.longitude,
         bio=tech.bio,

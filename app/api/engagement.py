@@ -45,6 +45,7 @@ from app.services.core import (
 from app.services.media import MediaUploadError, parse_photo, store_review_photo
 from app.services.reminders import appointment_details, format_when, is_urgent
 from app.services.samples import ensure_bookable
+from app.services.scams import warning_for
 
 router = APIRouter(tags=["engagement"])
 
@@ -311,7 +312,13 @@ def list_messages(request: Request, conversation_id: str, user: CurrentUser, db:
     rows = db.scalars(select(Message).where(Message.conversation_id == conv.id).order_by(Message.created_at.desc()).limit(limit)).all()
     return [
         s.MessageOut(
-            id=str(m.id), sender_id=str(m.sender_id), mine=m.sender_id == user.id, body=m.body, created_at=m.created_at, read_at=m.read_at
+            id=str(m.id),
+            sender_id=str(m.sender_id),
+            mine=m.sender_id == user.id,
+            body=m.body,
+            created_at=m.created_at,
+            read_at=m.read_at,
+            warning=warning_for(m.body) if m.sender_id != user.id else None,
         )
         for m in reversed(rows)
     ]
@@ -454,7 +461,7 @@ def my_reviews(user: CurrentUser, db: DB):
         stmt = stmt.where(Review.customer_id == user.id)
     elif user.role == UserRole.TECHNICIAN:
         stmt = stmt.join(TechnicianProfile, TechnicianProfile.id == Review.technician_id).where(
-            TechnicianProfile.user_id == user.id, Review.status != ReviewStatus.HIDDEN
+            TechnicianProfile.user_id == user.id, Review.status != ReviewStatus.HIDDEN, Review.held.is_(False)
         )
     else:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Use the moderation queue")

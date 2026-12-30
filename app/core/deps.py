@@ -7,6 +7,7 @@ import jwt
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.enums import AccountStatus, UserRole
 from app.core.security import aware, decode_access_token, utcnow
@@ -99,7 +100,17 @@ def require_verified_customer(user: CustomerUser) -> User:
 VerifiedUser = Annotated[User, Depends(require_verified_email)]
 VerifiedCustomer = Annotated[User, Depends(require_verified_customer)]
 TechnicianUser = Annotated[User, Depends(require_roles(UserRole.TECHNICIAN))]
-AdminUser = Annotated[User, Depends(require_roles(UserRole.ADMIN))]
+
+
+def require_admin(user: CurrentUser) -> User:
+    if user.role != UserRole.ADMIN:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have access to this resource")
+    if get_settings().require_admin_two_factor and user.two_factor_enabled_at is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Turn on two-factor sign-in in Settings to use the admin tools.")
+    return user
+
+
+AdminUser = Annotated[User, Depends(require_admin)]
 
 
 def get_technician_profile(user: TechnicianUser, db: DB) -> TechnicianProfile:

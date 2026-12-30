@@ -26,9 +26,11 @@ from app.core.security import (
     verify_password,
 )
 from app.models import CodePurpose, RefreshToken, User, UserSession
+from app.services import two_factor
 from app.services.accounts import DEFAULT_PREFERENCES, SUPPORT_VIEW_AGENT, check_categories, create_technician_profile, split_name
-from app.services.core import announce_if_onboarded, apply_main_admin, log_activity, notify_admins, user_out
+from app.services.core import announce_if_onboarded, apply_main_admin, log_activity, notify, notify_admins, user_out
 from app.services.email import EmailDeliveryError
+from app.services.reminders import format_when
 from app.services.verification import CodeCooldown, consume_code, issue_code, verify_code
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -211,6 +213,30 @@ def verify_email(request: Request, data: s.VerifyEmailIn, user: CurrentUser, db:
     return user_out(user)
 
 
+class TwoFactorNeeded(HTTPException):
+    """The password is right; `details` tells the app to ask for a code."""
+
+    def __init__(self, message: str):
+        super().__init__(status.HTTP_401_UNAUTHORIZED, message)
+        self.details = [{"field": "code", "message": message}]
+
+
+def _tell_about_new_device(db: DB, request: Request, user: User) -> None:
+    """Email the owner when someone signs in from a kind of device this account hasn't used lately."""
+    seen = {_device_label(agent) for agent in db.scalars(select(UserSession.user_agent).where(UserSession.user_id == user.id))}
+    device = _device_label(request.headers.get("user-agent"))
+    if not any(not label.startswith(SUPPORT_VIEW_AGENT) for label in seen) or device in seen:
+        return  # the first sign-in ever, or a known device
+    notify(
+        db,
+        user.id,
+        NotificationKind.SYSTEM,
+        "New sign-in to your account",
+        f"{device}, {format_when(utcnow())}. If this wasn't you, change your password now: it signs out every other device.",
+        email=True,
+    )
+
+
 @router.post("/login", response_model=s.AuthOut)
 @limiter.limit("10/minute")
 def login(request: Request, response: Response, data: s.LoginIn, db: DB):
@@ -227,12 +253,19 @@ def login(request: Request, response: Response, data: s.LoginIn, db: DB):
     if settings.is_production and not settings.allow_demo_logins and user.email.endswith(DEMO_EMAIL_DOMAIN):
         # Demo accounts share a password that is printed in the docs (app.seed).
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Demo accounts are turned off on this site.")
+    if user.two_factor_enabled_at is not None:
+        if not (data.code or "").strip():
+            raise TwoFactorNeeded("Enter the 6-digit code from your authenticator app")
+        if not two_factor.check_code(db, user, data.code or ""):
+            sign_in_guard.failed(data.email)
+            raise TwoFactorNeeded("That code isn't right. Try the newest one, or use a recovery code")
     sign_in_guard.clear(data.email)
     apply_main_admin(user)  # the owner is always an active admin
     if user.status != AccountStatus.ACTIVE:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This account is suspended. Contact support for help.")
     if needs_rehash(user.password_hash):
         user.password_hash = hash_password(data.password)
+    _tell_about_new_device(db, request, user)
     return _issue(db, request, response, user, persistent=data.remember_me)
 
 
@@ -382,6 +415,67 @@ def _device_label(agent: str | None) -> str:
         "",
     )
     return f"{browser} on {os}" if os else browser
+
+
+@router.post("/two-factor/setup", response_model=s.TwoFactorSetupOut)
+@limiter.limit("10/hour")
+def two_factor_setup(request: Request, data: s.TwoFactorSetupIn, user: CurrentUser, db: DB):
+    """Step 1: a QR code for the authenticator app. Nothing changes until a code from it is confirmed."""
+    if not verify_password(data.password, user.password_hash):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Current password is incorrect")
+    if user.two_factor_enabled_at is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Two-factor sign-in is already on")
+    key, qr_code = two_factor.start_setup(user)
+    db.commit()
+    return s.TwoFactorSetupOut(key=key, qr_code=qr_code)
+
+
+@router.post("/two-factor/enable", response_model=s.RecoveryCodesOut)
+@limiter.limit("20/hour")
+def two_factor_enable(request: Request, data: s.TwoFactorCodeIn, user: CurrentUser, db: DB):
+    """Step 2: a code from the app proves it works. Answers with recovery codes, shown only now."""
+    if user.two_factor_enabled_at is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Two-factor sign-in is already on")
+    if not two_factor.check_code(db, user, data.code, recovery=False):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code isn't right. Check your phone's clock and try the newest code")
+    user.two_factor_enabled_at = utcnow()
+    codes = two_factor.new_recovery_codes(user)
+    # Whoever else is signed in hasn't passed the second step.
+    db.execute(
+        update(UserSession)
+        .where(UserSession.user_id == user.id, UserSession.id != request.state.session_id, UserSession.revoked_at.is_(None))
+        .values(revoked_at=utcnow())
+    )
+    notify(
+        db,
+        user.id,
+        NotificationKind.SYSTEM,
+        "Two-factor sign-in is on",
+        "Signing in now needs a code from your authenticator app. Keep your recovery codes somewhere safe.",
+        email=True,
+    )
+    db.commit()
+    return s.RecoveryCodesOut(recovery_codes=codes)
+
+
+@router.post("/two-factor/disable", response_model=s.Ok)
+@limiter.limit("10/hour")
+def two_factor_disable(request: Request, data: s.TwoFactorOffIn, user: CurrentUser, db: DB):
+    if user.two_factor_enabled_at is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Two-factor sign-in is not on")
+    if not verify_password(data.password, user.password_hash) or not two_factor.check_code(db, user, data.code):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The password or code is incorrect")
+    two_factor.turn_off(user)
+    notify(
+        db,
+        user.id,
+        NotificationKind.SYSTEM,
+        "Two-factor sign-in was turned off",
+        "If this wasn't you, change your password and contact Koresha right away.",
+        email=True,
+    )
+    db.commit()
+    return s.Ok(message="Two-factor sign-in is off")
 
 
 @router.post("/support-view/end", response_model=s.Ok)

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -18,6 +19,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -85,6 +87,11 @@ class User(TimestampMixin, Base):
     # the other side of past repairs, messages and reviews still makes sense ("Deleted user").
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status_reason: Mapped[str | None] = mapped_column(String(1000))
+    # Two-factor sign-in (app.services.two_factor). The nonce is set during setup, before it is on.
+    two_factor_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    two_factor_nonce: Mapped[str | None] = mapped_column(String(32))
+    two_factor_last_step: Mapped[int | None] = mapped_column(BigInteger)
+    recovery_codes: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
 
     technician: Mapped[TechnicianProfile | None] = relationship(back_populates="user", uselist=False)
 
@@ -220,6 +227,7 @@ class TechnicianProfile(TimestampMixin, Base):
     verification_submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     payout_method: Mapped[str | None] = mapped_column(String(120))
+    payout_method_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     latitude: Mapped[float | None] = mapped_column(Float)
     longitude: Mapped[float | None] = mapped_column(Float)
     location_accuracy_m: Mapped[float | None] = mapped_column(Float)
@@ -485,6 +493,8 @@ class Review(TimestampMixin, Base):
     replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[ReviewStatus] = mapped_column(enum_type(ReviewStatus, "review_status"), nullable=False, default=ReviewStatus.VISIBLE)
     flag_reason: Mapped[str | None] = mapped_column(String(300))
+    # Waiting for an administrator (app.services.review_checks): not public and not in the rating.
+    held: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     # Up to three photo URLs of the repaired device, added by the reviewer.
     photos: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
 

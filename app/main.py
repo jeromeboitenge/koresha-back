@@ -160,7 +160,7 @@ async def unhandled(request: Request, exc: Exception):
 
 @app.exception_handler(StarletteHTTPException)
 async def http_error(_: Request, exc: HTTPException):
-    response = _error(exc.status_code, str(exc.detail))
+    response = _error(exc.status_code, str(exc.detail), getattr(exc, "details", None))
     for key, value in (exc.headers or {}).items():
         response.headers[key] = value
     return response
