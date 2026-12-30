@@ -172,6 +172,8 @@ class SessionOut(Schema):
 class ProfileUpdateIn(Schema):
     full_name: Text160 | None = None
     email: Email | None = None
+    # Required to change the email: whoever controls it can reset the password.
+    current_password: str | None = Field(default=None, max_length=128)
     phone: str | None = Field(default=None, max_length=32)
     city: str | None = Field(default=None, max_length=100)
     bio: str | None = Field(default=None, max_length=5000)

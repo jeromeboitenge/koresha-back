@@ -2,7 +2,8 @@ from datetime import timedelta
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.orm import selectinload
 
 from app import schemas as s
 from app.cleanup_demo import DEMO_DOMAIN, Plan, apply_plan, build_plan
@@ -64,63 +65,79 @@ def stats(_: AdminUser, db: DB):
 
     customers = count(select(func.count(User.id)).where(User.role == UserRole.CUSTOMER))
     new_customers = count(select(func.count(User.id)).where(User.role == UserRole.CUSTOMER, User.created_at >= month))
-    techs = db.scalars(select(TechnicianProfile)).all()
-    verified = [t for t in techs if t.verification_status == VerificationStatus.VERIFIED and t.user.status == AccountStatus.ACTIVE]
+    techs = db.execute(
+        select(TechnicianProfile.verification_status, User.status, User.city).join(User, User.id == TechnicianProfile.user_id)
+    ).all()
+    verified = [t for t in techs if t.verification_status == VerificationStatus.VERIFIED and t.status == AccountStatus.ACTIVE]
     pending = [t for t in techs if t.verification_status == VerificationStatus.PENDING]
 
-    requests = db.execute(
-        select(RepairRequest.created_at, RepairRequest.status, RepairRequest.estimate_cents, RepairRequest.category_slug)
-    ).all()
-    total = len(requests)
-    completed = [r for r in requests if r.status == RequestStatus.COMPLETED]
-    closed = [r for r in requests if r.status in (RequestStatus.COMPLETED, RequestStatus.CANCELLED, RequestStatus.DECLINED)]
+    # Added up by the database, so this stays fast however many repairs there are.
+    by_status = {
+        state: (n, amount or 0)
+        for state, n, amount in db.execute(
+            select(RepairRequest.status, func.count(), func.sum(RepairRequest.estimate_cents)).group_by(RepairRequest.status)
+        )
+    }
+    total = sum(n for n, _ in by_status.values())
+    completed, gross = by_status.get(RequestStatus.COMPLETED, (0, 0))
+    closed = completed + sum(by_status.get(state, (0, 0))[0] for state in (RequestStatus.CANCELLED, RequestStatus.DECLINED))
 
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    weekly, previous_week = [], 0
-    for i in range(6, -1, -1):
-        day = today - timedelta(days=i)
-        n = sum(1 for r in requests if day <= aware(r.created_at) < day + timedelta(days=1))
-        weekly.append(s.SeriesPoint(label=day.strftime("%a"), value=n))
-    previous_week = sum(1 for r in requests if today - timedelta(days=13) <= aware(r.created_at) < today - timedelta(days=6))
-    this_week = sum(p.value for p in weekly)
-    change = ((this_week - previous_week) / previous_week * 100) if previous_week else 0.0
+    day = timedelta(days=1)
+    days = [today - i * day for i in range(6, -1, -1)]
+    months = [(_month_start(now, back), _month_start(now, back - 1) if back else now + day) for back in range(5, -1, -1)]
 
-    monthly = []
-    for back in range(5, -1, -1):
-        start = _month_start(now, back)
-        end = _month_start(now, back - 1) if back else now + timedelta(days=1)
-        in_month = [r for r in requests if start <= aware(r.created_at) < end]
-        revenue = sum(r.estimate_cents for r in in_month if r.status == RequestStatus.COMPLETED)
-        monthly.append(s.SeriesPoint(label=start.strftime("%b"), value=len(in_month), secondary=dollars(revenue)))
+    def created(start, end):
+        return and_(RepairRequest.created_at >= start, RepairRequest.created_at < end)
+
+    is_completed = RepairRequest.status == RequestStatus.COMPLETED
+    figures = list(
+        db.execute(
+            select(
+                *(func.count().filter(created(start, start + day)) for start in days),
+                func.count().filter(created(today - 13 * day, today - 6 * day)),
+                *(func.count().filter(created(start, end)) for start, end in months),
+                *(func.sum(RepairRequest.estimate_cents).filter(created(start, end), is_completed) for start, end in months),
+            )
+            .select_from(RepairRequest)
+            .where(RepairRequest.created_at >= min(months[0][0], today - 13 * day))
+        ).one()
+    )
+    per_day, previous_week, per_month, revenue = figures[:7], figures[7], figures[8:14], figures[14:]
+    weekly = [s.SeriesPoint(label=start.strftime("%a"), value=n) for start, n in zip(days, per_day, strict=True)]
+    this_week = sum(per_day)
+    change = ((this_week - previous_week) / previous_week * 100) if previous_week else 0.0
+    monthly = [
+        s.SeriesPoint(label=start.strftime("%b"), value=n, secondary=dollars(amount or 0))
+        for (start, _), n, amount in zip(months, per_month, revenue, strict=True)
+    ]
 
     names = dict(db.execute(select(ServiceCategory.slug, ServiceCategory.short_name)).all())
-    by_cat: dict[str, int] = {}
-    for r in requests:
-        by_cat[r.category_slug] = by_cat.get(r.category_slug, 0) + 1
+    by_cat = dict(db.execute(select(RepairRequest.category_slug, func.count()).group_by(RepairRequest.category_slug)).all())
     distribution = [
-        s.CategoryShare(category=k, label=names.get(k, k), requests=v) for k, v in sorted(by_cat.items(), key=lambda kv: -kv[1])
+        s.CategoryShare(category=k, label=names.get(k, k), requests=v) for k, v in sorted(by_cat.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
 
     open_moderation = count(select(func.count(Review.id)).where(Review.status == ReviewStatus.FLAGGED)) + count(
         select(func.count(Report.id)).where(Report.status == ReportStatus.OPEN)
     )
-    listed = [t for t in techs if t.user.status == AccountStatus.ACTIVE and t.verification_status != VerificationStatus.REJECTED]
+    listed = [t for t in techs if t.status == AccountStatus.ACTIVE and t.verification_status != VerificationStatus.REJECTED]
     return s.AdminStatsOut(
         total_customers=customers,
         customers_this_month=new_customers,
         active_technicians=len(verified),
-        technician_cities=len({t.user.city for t in verified if t.user.city}),
+        technician_cities=len({t.city for t in verified if t.city}),
         total_requests=total,
-        requests_this_month=sum(1 for r in requests if aware(r.created_at) >= month),
-        completed_requests=len(completed),
-        completion_rate=round(len(completed) / len(closed) * 100, 1) if closed else 0.0,
+        requests_this_month=per_month[-1],
+        completed_requests=completed,
+        completion_rate=round(completed / closed * 100, 1) if closed else 0.0,
         pending_verifications=len(pending),
         verified_technicians=len(verified),
         verified_share=round(len(verified) / len(listed) * 100, 1) if listed else 0.0,
         open_moderation=open_moderation,
         open_disputes=count(select(func.count(Dispute.id)).where(Dispute.status == DisputeStatus.OPEN)),
         pending_payouts=count(select(func.count(Payout.id)).where(Payout.status == PayoutStatus.PENDING)),
-        gross_volume=dollars(sum(r.estimate_cents for r in completed)),
+        gross_volume=dollars(gross),
         weekly_volume=weekly,
         weekly_change=round(change, 1),
         monthly_growth=monthly,
@@ -153,7 +170,9 @@ def list_users(
     if status_filter:
         stmt = stmt.where(User.status == status_filter)
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    users = db.scalars(stmt.order_by(User.created_at.desc()).limit(limit).offset(offset)).unique().all()
+    users = (
+        db.scalars(stmt.options(selectinload(User.technician)).order_by(User.created_at.desc()).limit(limit).offset(offset)).unique().all()
+    )
 
     ids = [u.id for u in users]
     customer_counts = dict(

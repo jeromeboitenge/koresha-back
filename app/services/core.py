@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import timedelta
 from typing import TypeVar
 
@@ -19,6 +19,7 @@ from app.core.enums import (
     DisputeOutcome,
     DisputeStatus,
     NotificationKind,
+    PaymentStatus,
     RequestStatus,
     ReviewStatus,
     UserRole,
@@ -32,6 +33,7 @@ from app.models import (
     Notification,
     Payment,
     RepairRequest,
+    RequestUpdate,
     Review,
     ServiceCategory,
     TechnicianProfile,
@@ -344,7 +346,13 @@ def requests_out(db: Session, reqs: list[RepairRequest], viewer: User) -> list[s
     payments: dict[uuid.UUID, Payment] = {}
     if ids:
         for p in db.scalars(select(Payment).where(Payment.request_id.in_(ids)).order_by(Payment.created_at, Payment.number)).unique():
-            payments[p.request_id] = p
+            # The latest attempt, except that one that went through is never hidden by a failed one.
+            if p.request_id not in payments or payments[p.request_id].status != PaymentStatus.SUCCEEDED:
+                payments[p.request_id] = p
+    updates: dict[uuid.UUID, list[RequestUpdate]] = {}
+    if ids:
+        for u in db.scalars(select(RequestUpdate).where(RequestUpdate.request_id.in_(ids)).order_by(RequestUpdate.created_at.desc())):
+            updates.setdefault(u.request_id, []).append(u)
     group_ids = {r.group_id for r in reqs if r.group_id}
     groups: dict[uuid.UUID, list[RequestStatus]] = {}
     if group_ids:
@@ -352,7 +360,9 @@ def requests_out(db: Session, reqs: list[RepairRequest], viewer: User) -> list[s
             groups.setdefault(gid, []).append(st)
     out = []
     for r in reqs:
-        item = _request_out(r, viewer, r.id in reviewed, conversations.get(r.id), latest.get(r.id), payments.get(r.id))
+        item = _request_out(
+            r, viewer, r.id in reviewed, conversations.get(r.id), latest.get(r.id), payments.get(r.id), updates.get(r.id, [])
+        )
         if r.group_id:
             statuses = groups.get(r.group_id, [])
             item.group_id = str(r.group_id)
@@ -435,6 +445,7 @@ def _request_out(
     conversation_id: uuid.UUID | None,
     dispute: Dispute | None = None,
     payment: Payment | None = None,
+    updates: Sequence[RequestUpdate] = (),
 ) -> s.RequestOut:
     # Contact details are only shared with the assigned technician once the job is accepted.
     show_contact = (
@@ -473,7 +484,7 @@ def _request_out(
         confirmed_at=req.confirmed_at,
         has_review=has_review,
         conversation_id=str(conversation_id) if conversation_id else None,
-        updates=[s.RequestUpdateOut(id=str(u.id), text=u.text, created_at=u.created_at) for u in req.updates],
+        updates=[s.RequestUpdateOut(id=str(u.id), text=u.text, created_at=u.created_at) for u in updates],
         quote=quote_out(req),
         warranty_until=req.warranty_until,
         photos=[

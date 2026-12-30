@@ -4,12 +4,14 @@ from datetime import timedelta
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import selectinload
 
 from app import schemas as s
 from app.api.public import LISTED_STATUSES
 from app.api.requests import ensure_conversation, load_request
 from app.core.deps import DB, CurrentUser, CustomerUser, VerifiedUser, parse_uuid, support_viewer
 from app.core.enums import (
+    AccountStatus,
     ActivityTone,
     AppointmentStatus,
     NotificationKind,
@@ -70,6 +72,8 @@ def _appointment_out(appt: Appointment, viewer: User) -> s.AppointmentOut:
 
 
 def _check_slot(db: DB, req: RepairRequest, starts_at, duration: int, exclude=None) -> None:
+    # One booking at a time per technician, so two people can't take the same slot.
+    db.scalar(select(TechnicianProfile.id).where(TechnicianProfile.id == req.technician_id).with_for_update())
     if aware(starts_at) < utcnow() - timedelta(minutes=5):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Appointments must be in the future")
     end = aware(starts_at) + timedelta(minutes=duration)
@@ -102,7 +106,7 @@ def list_appointments(user: CurrentUser, db: DB):
 
 @router.post("/requests/{request_id}/appointments", response_model=s.AppointmentOut, status_code=status.HTTP_201_CREATED)
 def create_appointment(request_id: str, data: s.AppointmentCreateIn, user: VerifiedUser, db: DB):
-    req = load_request(db, request_id, user)
+    req = load_request(db, request_id, user, lock=True)
     if user.role == UserRole.ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the customer or technician can book appointments")
     if req.status not in (RequestStatus.ACCEPTED, RequestStatus.IN_PROGRESS):
@@ -144,7 +148,8 @@ def update_appointment(appointment_id: str, data: s.AppointmentUpdateIn, user: C
     appt = db.get(Appointment, parse_uuid(appointment_id, "Appointment"))
     if appt is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Appointment not found")
-    req = load_request(db, str(appt.request_id), user)
+    req = load_request(db, str(appt.request_id), user, lock=True)
+    db.refresh(appt, ["status", "starts_at", "duration_minutes", "reminder_sent_at"])
     if appt.status != AppointmentStatus.SCHEDULED:
         raise HTTPException(status.HTTP_409_CONFLICT, "Only scheduled appointments can be changed")
     is_tech = req.technician.user_id == user.id
@@ -158,7 +163,7 @@ def update_appointment(appointment_id: str, data: s.AppointmentUpdateIn, user: C
         if data.starts_at is not None and aware(data.starts_at) != aware(appt.starts_at):
             appt.reminder_sent_at = None  # new time, new reminder
         appt.starts_at, appt.duration_minutes = as_utc(starts), duration
-        change = f"rescheduled to {aware(starts).strftime('%a, %b %d at %H:%M UTC')}"
+        change = f"rescheduled to {format_when(starts)}"
     else:
         change = ""
     if data.status is not None:
@@ -276,7 +281,7 @@ def start_conversation(request: Request, data: s.ConversationStartIn, user: Veri
         conv = ensure_conversation(db, req)
     elif data.technician_id and user.role == UserRole.CUSTOMER:
         tech = db.scalar(select(TechnicianProfile).where(TechnicianProfile.slug == data.technician_id))
-        if tech is None or tech.verification_status not in LISTED_STATUSES:
+        if tech is None or tech.verification_status not in LISTED_STATUSES or tech.user.status != AccountStatus.ACTIVE:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
         ensure_bookable(tech.user)
         conv = db.scalar(
@@ -298,12 +303,11 @@ def start_conversation(request: Request, data: s.ConversationStartIn, user: Veri
 def list_messages(request: Request, conversation_id: str, user: CurrentUser, db: DB, limit: int = Query(default=200, ge=1, le=500)):
     conv = _conversation_for(db, conversation_id, user)
     if support_viewer(request) is None:  # support looking at the chat must not mark it read
-        db.execute(
-            update(Message)
-            .where(Message.conversation_id == conv.id, Message.sender_id != user.id, Message.read_at.is_(None))
-            .values(read_at=utcnow())
-        )
-        db.commit()
+        unread = (Message.conversation_id == conv.id, Message.sender_id != user.id, Message.read_at.is_(None))
+        # Open chats check every few seconds: only write when there is something new to mark read.
+        if db.scalar(select(Message.id).where(*unread).limit(1)):
+            db.execute(update(Message).where(*unread).values(read_at=utcnow()))
+            db.commit()
     rows = db.scalars(select(Message).where(Message.conversation_id == conv.id).order_by(Message.created_at.desc()).limit(limit)).all()
     return [
         s.MessageOut(
@@ -412,6 +416,7 @@ def list_saved(user: CustomerUser, db: DB):
             .join(SavedTechnician, SavedTechnician.technician_id == TechnicianProfile.id)
             .where(SavedTechnician.customer_id == user.id, TechnicianProfile.verification_status.in_(LISTED_STATUSES))
             .order_by(SavedTechnician.created_at.desc())
+            .options(selectinload(TechnicianProfile.services))
         )
         .unique()
         .all()

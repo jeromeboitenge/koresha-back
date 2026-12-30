@@ -14,7 +14,7 @@ from app.core.enums import (
     NotificationKind,
     UserRole,
 )
-from app.core.ratelimit import client_ip, limiter
+from app.core.ratelimit import client_ip, limiter, sign_in_guard
 from app.core.security import (
     aware,
     create_access_token,
@@ -26,7 +26,7 @@ from app.core.security import (
     verify_password,
 )
 from app.models import CodePurpose, RefreshToken, User, UserSession
-from app.services.accounts import DEFAULT_PREFERENCES, SUPPORT_VIEW_AGENT, create_technician_profile, split_name
+from app.services.accounts import DEFAULT_PREFERENCES, SUPPORT_VIEW_AGENT, check_categories, create_technician_profile, split_name
 from app.services.core import announce_if_onboarded, apply_main_admin, log_activity, notify_admins, user_out
 from app.services.email import EmailDeliveryError
 from app.services.verification import CodeCooldown, consume_code, issue_code, verify_code
@@ -123,6 +123,7 @@ def _issue(db: DB, request: Request, response: Response, user: User, persistent:
 def register(request: Request, response: Response, data: s.RegisterIn, db: DB):
     if db.scalar(select(User.id).where(User.email == data.email)):
         raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
+    check_categories(db, data.specialties)
     first, last = split_name(data.full_name)
     is_tech = data.role == "technician"
     if is_tech:
@@ -213,13 +214,20 @@ def verify_email(request: Request, data: s.VerifyEmailIn, user: CurrentUser, db:
 @router.post("/login", response_model=s.AuthOut)
 @limiter.limit("10/minute")
 def login(request: Request, response: Response, data: s.LoginIn, db: DB):
+    if sign_in_guard.blocked(data.email):
+        # The same answer whether or not the account exists.
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS, "Too many failed sign-ins. Wait 15 minutes, or reset your password to get back in now."
+        )
     user = db.scalar(select(User).where(User.email == data.email))
     if not verify_password(data.password, user.password_hash if user else None) or user is None:
+        sign_in_guard.failed(data.email)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
     settings = get_settings()
     if settings.is_production and not settings.allow_demo_logins and user.email.endswith(DEMO_EMAIL_DOMAIN):
         # Demo accounts share a password that is printed in the docs (app.seed).
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Demo accounts are turned off on this site.")
+    sign_in_guard.clear(data.email)
     apply_main_admin(user)  # the owner is always an active admin
     if user.status != AccountStatus.ACTIVE:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This account is suspended. Contact support for help.")
@@ -335,6 +343,7 @@ def reset_password(request: Request, data: s.ResetPasswordIn, db: DB):
     # Sign out every device: whoever knew the old password loses access.
     db.execute(update(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None)).values(revoked_at=now))
     db.commit()
+    sign_in_guard.clear(user.email)
     log.info("Password reset for user %s", user.id)
     return s.Ok(message="Password updated. You can now sign in.")
 

@@ -63,13 +63,14 @@ def _new_code() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
 
-def _latest(db: Session, user: User, purpose: str) -> EmailVerificationCode | None:
-    return db.scalar(
+def _latest(db: Session, user: User, purpose: str, *, lock: bool = False) -> EmailVerificationCode | None:
+    stmt = (
         select(EmailVerificationCode)
         .where(EmailVerificationCode.user_id == user.id, EmailVerificationCode.purpose == purpose)
         .order_by(EmailVerificationCode.created_at.desc())
         .limit(1)
     )
+    return db.scalar(stmt.with_for_update() if lock else stmt)
 
 
 def issue_code(db: Session, user: User, purpose: str = CodePurpose.VERIFY_EMAIL, *, enforce_cooldown: bool = True) -> str:
@@ -124,7 +125,8 @@ def consume_code(db: Session, user: User | None, code: str, purpose: str) -> Non
     """
     settings = get_settings()
     now = utcnow()
-    record = _latest(db, user, purpose) if user is not None else None
+    # Locked, so guesses sent at the same time are counted one by one.
+    record = _latest(db, user, purpose, lock=True) if user is not None else None
     if record is None or record.used_at is not None or aware(record.expires_at) < now:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, INVALID_CODE)
     if record.attempts >= settings.email_code_max_attempts:

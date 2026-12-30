@@ -174,7 +174,7 @@ EXPORTS = {"requests": _requests, "users": _users, "payouts": _payouts, "payment
 def _safe(value) -> str:
     """Stop spreadsheet apps from running a cell as a formula (CSV injection)."""
     text = value.isoformat() if hasattr(value, "isoformat") else str(value)
-    return "'" + text if text[:1] in ("=", "+", "-", "@") else text
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
 
 
 @router.get("/export/{kind}.csv")

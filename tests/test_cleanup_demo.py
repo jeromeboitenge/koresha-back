@@ -61,7 +61,8 @@ def test_removes_demo_data_and_keeps_real_accounts(client):
         assert count(db, SavedTechnician) == 0
         assert count(db, ServiceCategory) > 0  # the category taxonomy stays
         # No row points at something that no longer exists.
-        assert db.execute(text("PRAGMA foreign_key_check")).fetchall() == []
+        if db.get_bind().dialect.name == "sqlite":  # PostgreSQL enforces this itself
+            assert db.execute(text("PRAGMA foreign_key_check")).fetchall() == []
         # Running it again finds nothing.
         assert build_plan(db).users == []
 

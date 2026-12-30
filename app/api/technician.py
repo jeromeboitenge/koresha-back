@@ -8,9 +8,10 @@ from sqlalchemy import func, select
 from app import schemas as s
 from app.core.config import get_settings
 from app.core.deps import DB, CurrentTechnician, parse_uuid
-from app.core.enums import DisputeOutcome, DisputeStatus, NotificationKind, PayoutStatus, RequestStatus
+from app.core.enums import DisputeOutcome, DisputeStatus, NotificationKind, PaymentStatus, PayoutStatus, RequestStatus
 from app.core.security import aware, utcnow
-from app.models import Dispute, Payout, RepairRequest, TechnicianProfile, TechnicianService
+from app.models import Dispute, Payment, Payout, RepairRequest, TechnicianProfile, TechnicianService
+from app.services import payments
 from app.services.accounts import check_categories
 from app.services.availability import validate_hours
 from app.services.core import (
@@ -113,7 +114,19 @@ def update_me(data: s.TechnicianSelfUpdateIn, tech: CurrentTechnician, db: DB):
 @router.put("/payout-method", response_model=s.TechnicianSelfOut)
 def set_payout_method(data: s.PayoutMethodIn, tech: CurrentTechnician, db: DB):
     """Where withdrawals are sent, e.g. "MTN MoMo · 0788 123 456"."""
-    tech.payout_method = data.label.strip()
+    method = data.label.strip()
+    if tech.payout_method and method != tech.payout_method:
+        # Someone who got into the account would change this first: tell its owner.
+        notify(
+            db,
+            tech.user_id,
+            NotificationKind.PAYOUT,
+            "Your payout method was changed",
+            f"Withdrawals now go to {method}. If this wasn't you, change your password and contact Koresha.",
+            "/technician/dashboard?section=earnings",
+            email=True,
+        )
+    tech.payout_method = method
     db.commit()
     db.refresh(tech)
     return _self_out(db, tech)
@@ -208,7 +221,21 @@ def _earnings(db: DB, tech: TechnicianProfile) -> s.EarningsOut:
     kept = [r for r in rows if r.id not in refunded]
     now = utcnow()
     jobs = [(aware(r.completed_at), _net(r.estimate_cents)) for r in kept]
-    settled = sum(_net(r.estimate_cents) for r in kept if r.id not in held and is_settled(r.completed_at, r.confirmed_at, now))
+    # With online payments on, Koresha only owes what it collected: repairs paid in cash went straight
+    # to the technician and can't be withdrawn again. Balances from before the first online payment stay.
+    payable = kept
+    if payments.enabled():
+        paid = set(
+            db.scalars(
+                select(Payment.request_id)
+                .join(RepairRequest, RepairRequest.id == Payment.request_id)
+                .where(RepairRequest.technician_id == tech.id, Payment.status == PaymentStatus.SUCCEEDED)
+            )
+        )
+        started = db.scalar(select(func.min(Payment.created_at)))
+        payable = [r for r in kept if r.id in paid or started is None or aware(r.completed_at) < aware(started)]
+    settled = sum(_net(r.estimate_cents) for r in payable if r.id not in held and is_settled(r.completed_at, r.confirmed_at, now))
+    awaiting = sum(_net(r.estimate_cents) for r in payable) - settled
 
     monthly = []
     for back in range(5, -1, -1):
@@ -232,7 +259,7 @@ def _earnings(db: DB, tech: TechnicianProfile) -> s.EarningsOut:
     last_month = [a for at, a in jobs if _month_start(now, 1) <= at < _month_start(now)]
     return s.EarningsOut(
         available_balance=dollars(max(settled - paid_out, 0)),
-        awaiting_confirmation=dollars(lifetime - settled),
+        awaiting_confirmation=dollars(awaiting),
         auto_confirm_days=get_settings().auto_confirm_days,
         pending_payouts=dollars(pending),
         lifetime_earnings=dollars(lifetime),
@@ -268,7 +295,7 @@ def earnings(tech: CurrentTechnician, db: DB):
 @router.post("/payouts", response_model=s.EarningsOut, status_code=status.HTTP_201_CREATED)
 def withdraw(data: s.WithdrawIn, tech: CurrentTechnician, db: DB):
     # Lock the profile row so concurrent withdrawals cannot both pass the balance check.
-    db.scalar(select(TechnicianProfile).where(TechnicianProfile.id == tech.id).with_for_update())
+    db.scalar(select(TechnicianProfile.id).where(TechnicianProfile.id == tech.id).with_for_update())
     current = _earnings(db, tech)
     if not tech.payout_method:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Add a payout method first")

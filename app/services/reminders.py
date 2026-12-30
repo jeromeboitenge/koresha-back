@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.core.enums import AppointmentStatus, NotificationKind
 from app.core.security import aware, utcnow
 from app.models import Appointment, RepairRequest
+from app.services.availability import RWANDA
 from app.services.core import notify
 
 log = logging.getLogger("koresha.reminders")
@@ -32,7 +33,8 @@ def is_urgent(when: datetime | None, now: datetime | None = None) -> bool:
 
 
 def format_when(when: datetime) -> str:
-    return aware(when).strftime("%a, %b %d at %H:%M UTC")
+    """In Rwanda time, which is what customers and technicians read on their clocks."""
+    return aware(when).astimezone(RWANDA).strftime("%a, %b %d at %H:%M (Kigali time)")
 
 
 def appointment_details(appt: Appointment) -> tuple[tuple[str, str], ...]:
