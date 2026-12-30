@@ -1,4 +1,6 @@
 import hmac
+import time
+from collections import deque
 
 from slowapi import Limiter
 from starlette.requests import Request
@@ -30,3 +32,41 @@ def client_ip(request: Request) -> str:
 
 
 limiter = Limiter(key_func=client_ip, enabled=get_settings().rate_limit_enabled)
+
+
+class SignInGuard:
+    """Slows down guessing one account's password from many addresses (the per-IP limit can't see that).
+
+    Kept in memory, like the per-IP limits. Resetting the password by email clears it, so the owner
+    can always get back in.
+    """
+
+    MAX_FAILURES = 10
+    WINDOW = 15 * 60  # seconds
+    MAX_ACCOUNTS = 10_000
+
+    def __init__(self) -> None:
+        self._failures: dict[str, deque[float]] = {}
+
+    def _recent(self, email: str) -> deque[float]:
+        failures = self._failures.get(email) or deque()
+        while failures and failures[0] <= time.monotonic() - self.WINDOW:
+            failures.popleft()
+        return failures
+
+    def blocked(self, email: str) -> bool:
+        return get_settings().rate_limit_enabled and len(self._recent(email)) >= self.MAX_FAILURES
+
+    def failed(self, email: str) -> None:
+        failures = self._recent(email)
+        failures.append(time.monotonic())
+        self._failures.pop(email, None)
+        self._failures[email] = failures  # most recent last
+        while len(self._failures) > self.MAX_ACCOUNTS:
+            self._failures.pop(next(iter(self._failures)), None)
+
+    def clear(self, email: str) -> None:
+        self._failures.pop(email, None)
+
+
+sign_in_guard = SignInGuard()

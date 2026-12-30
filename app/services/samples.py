@@ -23,7 +23,8 @@ from app.core.enums import UserRole, VerificationStatus
 from app.core.security import hash_password, utcnow
 from app.models import ServiceCategory, TechnicianProfile, TechnicianService, User
 from app.services.accounts import DEFAULT_PREFERENCES, split_name, unique_technician_slug
-from app.services.currency import usd_text_to_rwf, usd_to_rwf
+from app.services.categories import ensure_categories
+from app.services.currency import usd_to_rwf
 from app.services.email import UNDELIVERABLE_DOMAINS
 
 SAMPLE_DOMAIN = UNDELIVERABLE_DOMAINS[0]  # "demo.koresha", the same domain as app.seed
@@ -85,28 +86,6 @@ def _price_cents(label: str) -> tuple[int, str | None]:
     return usd_to_rwf(dollars) * 100, "+" if label.strip().endswith("+") else None
 
 
-def _ensure_categories(db: Session, data: dict) -> None:
-    """A fresh database may have no repair categories yet; samples need them to be listed."""
-    if db.scalar(select(ServiceCategory.id).limit(1)):
-        return
-    for order, c in enumerate(data["SERVICE_CATEGORIES"]):
-        db.add(
-            ServiceCategory(
-                slug=c["id"],
-                name=c["name"],
-                short_name=c["shortName"],
-                description=c["description"],
-                starting_price_cents=usd_to_rwf(c["startingPrice"]) * 100,
-                turnaround=c["turnaround"],
-                common_fixes=c["commonFixes"],
-                repairs=[{**r, "price": usd_text_to_rwf(r["price"])} for r in c["repairs"]],
-                popular_devices=c["popularDevices"],
-                sort_order=order,
-            )
-        )
-    db.flush()
-
-
 def add_sample_technicians(db: Session) -> int:
     """Create the sample technicians, unless they already exist. Returns how many were added.
 
@@ -115,7 +94,7 @@ def add_sample_technicians(db: Session) -> int:
     if sample_technician_count(db):
         return 0
     data = json.loads(_DATA_FILE.read_text(encoding="utf-8"))
-    _ensure_categories(db, data)
+    ensure_categories(db)
     known_categories = set(db.scalars(select(ServiceCategory.slug)))
     now = utcnow()
     added = 0

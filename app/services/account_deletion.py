@@ -29,6 +29,7 @@ from app.models import (
     UserSession,
 )
 from app.services.core import notify
+from app.services.settlement import close_request
 
 DELETED_DOMAIN = "deleted.koresha"
 OPEN_STATUSES = (RequestStatus.PENDING, RequestStatus.ACCEPTED, RequestStatus.IN_PROGRESS)
@@ -52,6 +53,7 @@ def delete_account(db: Session, user: User) -> None:
     for req in [*as_customer, *as_technician]:
         req.status = RequestStatus.CANCELLED
         req.cancelled_at = now
+        close_request(db, req)
         other = req.technician.user_id if req.customer_id == user.id else req.customer_id
         notify(
             db,

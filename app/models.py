@@ -88,6 +88,8 @@ class User(TimestampMixin, Base):
 
     technician: Mapped[TechnicianProfile | None] = relationship(back_populates="user", uselist=False)
 
+    __table_args__ = (Index("ix_users_created_at", "created_at"),)
+
     @property
     def name(self) -> str:
         return f"{self.first_name} {self.last_name}".strip()
@@ -272,7 +274,9 @@ class SavedTechnician(Base):
     __tablename__ = "saved_technicians"
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
     customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
-    technician_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("technician_profiles.id", ondelete="CASCADE"), nullable=False)
+    technician_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("technician_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     created_at: Mapped[datetime] = created_col()
 
     __table_args__ = (UniqueConstraint("customer_id", "technician_id", name="uq_saved_technician"),)
@@ -344,6 +348,8 @@ class RepairRequest(TimestampMixin, Base):
     __table_args__ = (
         Index("ix_requests_customer_created", "customer_id", "created_at"),
         Index("ix_requests_technician_status", "technician_id", "status", "created_at"),
+        Index("ix_repair_requests_created_at", "created_at"),
+        Index("ix_repair_requests_completed_at", "completed_at"),
         CheckConstraint("step >= 0 AND step <= 5", name="ck_request_step_range"),
     )
 
@@ -380,7 +386,7 @@ class Dispute(TimestampMixin, Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
     number: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
     request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="CASCADE"), nullable=False, index=True)
-    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     reason: Mapped[str] = mapped_column(String(32), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="open", index=True)
@@ -427,7 +433,7 @@ class Conversation(TimestampMixin, Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
     customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     technician_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
-    request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="SET NULL"))
+    request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="SET NULL"), index=True)
     last_message_at: Mapped[datetime] = created_col()
 
     customer: Mapped[User] = relationship(foreign_keys=[customer_id], lazy="joined")
@@ -487,6 +493,7 @@ class Review(TimestampMixin, Base):
 
     __table_args__ = (
         Index("ix_reviews_technician_created", "technician_id", "created_at"),
+        Index("ix_reviews_customer_id", "customer_id"),
         CheckConstraint("rating >= 1 AND rating <= 5", name="ck_review_rating_range"),
     )
 

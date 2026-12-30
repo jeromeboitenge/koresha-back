@@ -48,7 +48,7 @@ def test_changing_email_requires_verifying_the_new_address(client, settings):
     settings(main_admin_email=owner)
     headers = register(client, "claims.owner@example.com")
 
-    r = client.patch(f"{API}/users/me", headers=headers, json={"email": owner})
+    r = client.patch(f"{API}/users/me", headers=headers, json={"email": owner, "currentPassword": "Audit#Pass2026"})
     assert r.status_code == 200, r.text
     assert r.json()["emailVerified"] is False
 
@@ -60,7 +60,7 @@ def test_changing_email_requires_verifying_the_new_address(client, settings):
 
 def test_unverified_after_email_change_cannot_take_actions(client):
     headers = register(client, "changes.email@example.com")
-    client.patch(f"{API}/users/me", headers=headers, json={"email": "changed.email@example.com"})
+    client.patch(f"{API}/users/me", headers=headers, json={"email": "changed.email@example.com", "currentPassword": "Audit#Pass2026"})
     r = client.post(f"{API}/conversations", headers=headers, json={"technicianId": "marcus-vance"})
     assert r.status_code == 403
 

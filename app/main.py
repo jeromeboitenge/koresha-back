@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -7,15 +8,19 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api import account, admin, auth, disputes, engagement, internal, payments, public, reports, requests, technician
 from app.core.config import get_settings
 from app.core.db import SessionLocal, engine
+from app.core.middleware import BodyLimitMiddleware
 from app.core.ratelimit import limiter
+from app.services.categories import ensure_categories
 from app.services.core import ensure_main_admin
 from app.services.jobs import run_scheduled_jobs
 
@@ -59,6 +64,12 @@ async def lifespan(_: FastAPI):
             ensure_main_admin(db)
     except Exception:
         log.exception("Could not check the main admin account at startup")
+    try:
+        with SessionLocal() as db:
+            ensure_categories(db)
+            db.commit()
+    except Exception:
+        log.exception("Could not check the repair categories at startup")
     reminders = asyncio.create_task(_reminder_loop())
     yield
     reminders.cancel()
@@ -74,6 +85,8 @@ app = FastAPI(
 )
 app.state.limiter = limiter
 
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -85,9 +98,14 @@ app.add_middleware(
 )
 
 
+# Ids from callers end up in our logs: accept only plain ones.
+REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
+    sent_id = request.headers.get("x-request-id", "")
+    request_id = sent_id if REQUEST_ID.fullmatch(sent_id) else uuid.uuid4().hex
     started = time.perf_counter()
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
@@ -97,6 +115,7 @@ async def security_headers(request: Request, call_next):
     response.headers["Cache-Control"] = response.headers.get("Cache-Control", "no-store")
     if settings.is_production:
         response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
     log.info("%s %s %s %.1fms", request.method, request.url.path, response.status_code, (time.perf_counter() - started) * 1000)
     return response
 
@@ -121,6 +140,16 @@ async def validation_error(_: Request, exc: RequestValidationError):
     first = details[0] if details else None
     message = f"{first['field']}: {first['message']}" if first and first["field"] else (first["message"] if first else "Invalid request")
     return _error(422, message, details)
+
+
+@app.exception_handler(IntegrityError)
+async def conflict(request: Request, exc: IntegrityError):
+    """Two identical requests at once (a double tap): the database kept one and refused the other.
+    Any other broken rule is a bug, so it is reported like one."""
+    if getattr(exc.orig, "sqlstate", None) != "23505" and "UNIQUE constraint" not in str(exc.orig):
+        return await unhandled(request, exc)
+    log.warning("Conflicting change on %s %s: %s", request.method, request.url.path, type(exc.orig).__name__)
+    return _error(409, "This was already done. Refresh the page to see the latest version.")
 
 
 @app.exception_handler(Exception)

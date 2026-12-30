@@ -11,6 +11,7 @@ from app.core.enums import (
     ActivityTone,
     DisputeStatus,
     NotificationKind,
+    PaymentStatus,
     QuoteStatus,
     RequestStatus,
     UserRole,
@@ -45,6 +46,7 @@ from app.services.core import (
 from app.services.media import MediaUploadError, parse_photo, store_request_photo
 from app.services.reminders import format_when, is_urgent, request_details
 from app.services.samples import ensure_bookable
+from app.services.settlement import close_request, has_payment
 from app.services.stats import refresh_technician_stats
 
 router = APIRouter(prefix="/requests", tags=["repair requests"])
@@ -73,10 +75,22 @@ STATUS_TEXT = {
 }
 
 
-def load_request(db: DB, request_id: str, user: User) -> RepairRequest:
+def load_request(db: DB, request_id: str, user: User, *, lock: bool = False) -> RepairRequest:
+    """The request, if this user may see it. Pass lock=True before changing it: simultaneous changes
+    (accept and cancel, two payments, two choices) then happen one after the other."""
     req = db.get(RepairRequest, parse_uuid(request_id, "Request"))
     if req is None or not can_view(req, user):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
+    if lock:
+        # A quote group is locked together, always in the same order, so two choices can't deadlock.
+        same = RepairRequest.group_id == req.group_id if req.group_id else RepairRequest.id == req.id
+        db.scalars(
+            select(RepairRequest)
+            .where(same)
+            .order_by(RepairRequest.id)
+            .with_for_update(of=RepairRequest)
+            .execution_options(populate_existing=True)
+        ).all()
     return req
 
 
@@ -262,6 +276,7 @@ def _close_siblings(db: DB, req: RepairRequest, user: User) -> None:
     for other in siblings:
         other.status = RequestStatus.CANCELLED
         other.cancelled_at = now
+        close_request(db, other)
         if other.quote_status == QuoteStatus.PENDING:
             other.quote_status = QuoteStatus.EXPIRED
         db.add(
@@ -285,7 +300,7 @@ def _close_siblings(db: DB, req: RepairRequest, user: User) -> None:
 @router.post("/{request_id}/choose", response_model=s.RequestOut)
 def choose_technician(request_id: str, user: VerifiedCustomer, db: DB):
     """Pick this technician from a group of quote requests; the others are closed."""
-    req = load_request(db, request_id, user)
+    req = load_request(db, request_id, user, lock=True)
     if req.customer_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
     others_open = req.group_id is not None and db.scalar(
@@ -334,7 +349,7 @@ def get_request(request_id: str, user: CurrentUser, db: DB):
 
 @router.post("/{request_id}/status", response_model=s.RequestOut)
 def change_status(request_id: str, data: s.RequestStatusIn, user: CurrentUser, db: DB):
-    req = load_request(db, request_id, user)
+    req = load_request(db, request_id, user, lock=True)
     is_tech = req.technician.user_id == user.id
     is_customer = req.customer_id == user.id
     if user.role == UserRole.ADMIN:
@@ -364,6 +379,8 @@ def change_status(request_id: str, data: s.RequestStatusIn, user: CurrentUser, d
         req.technician.completed_jobs += 1
     elif data.status == RequestStatus.CANCELLED:
         req.cancelled_at = now
+    if data.status in (RequestStatus.CANCELLED, RequestStatus.DECLINED):
+        close_request(db, req)
     if data.status in FINISHED and req.quote_status == QuoteStatus.PENDING:
         req.quote_status = QuoteStatus.EXPIRED
 
@@ -419,7 +436,7 @@ def change_status(request_id: str, data: s.RequestStatusIn, user: CurrentUser, d
 
 @router.post("/{request_id}/updates", response_model=s.RequestOut)
 def post_progress(request_id: str, data: s.RequestProgressIn, user: CurrentUser, db: DB):
-    req = load_request(db, request_id, user)
+    req = load_request(db, request_id, user, lock=True)
     if req.technician.user_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the assigned technician can post progress updates")
     if req.status not in (RequestStatus.ACCEPTED, RequestStatus.IN_PROGRESS):
@@ -448,7 +465,7 @@ def post_progress(request_id: str, data: s.RequestProgressIn, user: CurrentUser,
 @limiter.limit("30/hour")
 def add_photo(request: Request, request_id: str, data: s.PhotoIn, user: CurrentUser, db: DB):
     """The customer or the technician adds a photo of the device (what's broken, then the repair)."""
-    req = load_request(db, request_id, user)
+    req = load_request(db, request_id, user, lock=True)
     is_customer = req.customer_id == user.id
     if not is_customer and req.technician.user_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the customer and the technician can add photos")
@@ -487,14 +504,21 @@ def delete_photo(request_id: str, photo_id: str, user: CurrentUser, db: DB):
     return request_out(db, req, user)
 
 
+def _ensure_price_open(db: DB, req: RepairRequest) -> None:
+    """Once paid, the price is fixed: otherwise the technician could be owed more than was collected."""
+    if has_payment(db, req, PaymentStatus.SUCCEEDED, PaymentStatus.PENDING):
+        raise HTTPException(status.HTTP_409_CONFLICT, "This repair is already being paid, so its price can't change")
+
+
 @router.post("/{request_id}/quote", response_model=s.RequestOut)
 def send_quote(request_id: str, data: s.QuoteIn, user: CurrentUser, db: DB):
     """The technician proposes a price. It replaces the job's price only once the customer accepts it."""
-    req = load_request(db, request_id, user)
+    req = load_request(db, request_id, user, lock=True)
     if req.technician.user_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the assigned technician can send a quote")
     if req.status not in QUOTABLE:
         raise HTTPException(status.HTTP_409_CONFLICT, "Quotes can only be sent on open repairs")
+    _ensure_price_open(db, req)
     req.quote_cents = cents(data.amount)
     req.quote_note = data.note.strip()
     req.quote_status = QuoteStatus.PENDING
@@ -521,13 +545,15 @@ def send_quote(request_id: str, data: s.QuoteIn, user: CurrentUser, db: DB):
 
 @router.post("/{request_id}/quote/respond", response_model=s.RequestOut)
 def respond_to_quote(request_id: str, data: s.QuoteResponseIn, user: VerifiedCustomer, db: DB):
-    req = load_request(db, request_id, user)
+    req = load_request(db, request_id, user, lock=True)
     if req.customer_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
     if req.quote_status != QuoteStatus.PENDING or req.quote_cents is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "There is no quote waiting for your answer")
     if req.status not in QUOTABLE:
         raise HTTPException(status.HTTP_409_CONFLICT, "This repair is no longer open")
+    if data.accept:
+        _ensure_price_open(db, req)
     price = currency.money_label(req.quote_cents)
     req.quote_status = QuoteStatus.ACCEPTED if data.accept else QuoteStatus.DECLINED
     req.quote_responded_at = utcnow()
@@ -581,7 +607,7 @@ def receipt(request_id: str, user: CurrentUser, db: DB):
 @router.post("/{request_id}/confirm", response_model=s.RequestOut)
 def confirm_completion(request_id: str, user: VerifiedCustomer, db: DB):
     """The customer confirms the repair is done. Only confirmed jobs reach the technician's balance."""
-    req = load_request(db, request_id, user)
+    req = load_request(db, request_id, user, lock=True)
     if req.customer_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
     if req.status != RequestStatus.COMPLETED:
@@ -606,7 +632,7 @@ def confirm_completion(request_id: str, user: VerifiedCustomer, db: DB):
 
 @router.post("/{request_id}/review", response_model=s.ReviewOut, status_code=status.HTTP_201_CREATED)
 def review_request(request_id: str, data: s.ReviewCreateIn, user: VerifiedCustomer, db: DB):
-    req = load_request(db, request_id, user)
+    req = load_request(db, request_id, user, lock=True)
     if req.customer_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
     if req.status != RequestStatus.COMPLETED:

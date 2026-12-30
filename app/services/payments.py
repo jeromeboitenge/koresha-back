@@ -61,12 +61,17 @@ def normalize_phone(value: str) -> str:
     return "250" + match.group(1)
 
 
-def request_payment(*, amount: int, currency: str, phone: str, external_id: str, note: str) -> ChargeResult:
+def new_reference() -> str:
+    """Our id for a payment at the provider, chosen before asking so it can always be looked up again."""
+    return f"test-{uuid.uuid4()}" if provider() == "test" else str(uuid.uuid4())
+
+
+def request_payment(*, reference: str, amount: int, currency: str, phone: str, external_id: str, note: str) -> ChargeResult:
     """Ask the customer's phone to approve a payment of `amount` (whole francs)."""
     if provider() == "test":
-        return ChargeResult(reference=f"test-{uuid.uuid4()}", status="succeeded")
+        return ChargeResult(reference=reference, status="succeeded")
     if provider() == "mtn_momo":
-        return _mtn_request_to_pay(amount=amount, currency=currency, phone=phone, external_id=external_id, note=note)
+        return _mtn_request_to_pay(reference=reference, amount=amount, currency=currency, phone=phone, external_id=external_id, note=note)
     raise PaymentError("Payments are not enabled")
 
 
@@ -131,9 +136,8 @@ def _mtn_headers(reference: str | None = None) -> dict[str, str]:
     return headers
 
 
-def _mtn_request_to_pay(*, amount: int, currency: str, phone: str, external_id: str, note: str) -> ChargeResult:
+def _mtn_request_to_pay(*, reference: str, amount: int, currency: str, phone: str, external_id: str, note: str) -> ChargeResult:
     settings = get_settings()
-    reference = str(uuid.uuid4())
     status, _ = _mtn_call(
         "POST",
         "/collection/v1_0/requesttopay",

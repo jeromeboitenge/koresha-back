@@ -9,7 +9,6 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from sqlalchemy import select
 
 from app import schemas as s
-from app.api.payments import mark_refund_due
 from app.api.requests import load_request
 from app.core.deps import DB, AdminUser, CurrentUser, VerifiedCustomer, parse_uuid
 from app.core.enums import (
@@ -24,6 +23,7 @@ from app.core.ratelimit import limiter
 from app.core.security import utcnow
 from app.models import Dispute, RepairRequest, RequestUpdate, TechnicianProfile
 from app.services.core import can_open_dispute, dispute_out, log_activity, notify, notify_admins, with_unique_number
+from app.services.settlement import lock_request, mark_refund_due
 
 router = APIRouter(tags=["disputes"])
 
@@ -59,7 +59,7 @@ def _notify_admins(db: DB, title: str, detail: str) -> None:
 @router.post("/requests/{request_id}/dispute", response_model=s.DisputeOut, status_code=status.HTTP_201_CREATED)
 @limiter.limit("10/day")
 def open_dispute(request: Request, request_id: str, data: s.DisputeIn, user: VerifiedCustomer, db: DB):
-    req = load_request(db, request_id, user)
+    req = load_request(db, request_id, user, lock=True)
     if req.customer_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
     if not can_open_dispute(req, _latest(db, req)):
@@ -138,6 +138,8 @@ def withdraw(dispute_id: str, user: CurrentUser, db: DB):
     dispute = _load(db, dispute_id)
     if dispute.customer_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Dispute not found")
+    lock_request(db, dispute.request_id)
+    db.refresh(dispute, ["status"])
     if dispute.status != DisputeStatus.OPEN:
         raise HTTPException(status.HTTP_409_CONFLICT, "This dispute is closed")
     req = dispute.request
@@ -160,6 +162,8 @@ def withdraw(dispute_id: str, user: CurrentUser, db: DB):
 @router.post("/admin/disputes/{dispute_id}/resolve", response_model=s.DisputeOut)
 def resolve(dispute_id: str, data: s.DisputeResolveIn, admin: AdminUser, db: DB):
     dispute = _load(db, dispute_id)
+    lock_request(db, dispute.request_id)  # two decisions, or a decision and a withdrawal, can't cross
+    db.refresh(dispute, ["status"])
     if dispute.status != DisputeStatus.OPEN:
         raise HTTPException(status.HTTP_409_CONFLICT, "This dispute is already closed")
     req = dispute.request

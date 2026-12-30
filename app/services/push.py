@@ -44,6 +44,8 @@ def queue_push(db: Session, push: PendingPush) -> None:
 
 @event.listens_for(Session, "after_commit")
 def _send_after_commit(session: Session) -> None:
+    if session.in_nested_transaction():
+        return  # only a savepoint: the action itself can still fail
     pending = session.info.pop(_OUTBOX, None)
     if pending:
         # Same background worker (and test hook) as notification emails.
@@ -52,6 +54,8 @@ def _send_after_commit(session: Session) -> None:
 
 @event.listens_for(Session, "after_rollback")
 def _discard_after_rollback(session: Session) -> None:
+    if session.in_nested_transaction():
+        return
     session.info.pop(_OUTBOX, None)
 
 

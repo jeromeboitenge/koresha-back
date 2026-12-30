@@ -8,14 +8,45 @@ Bayesian average, as used by IMDb and many shops). Many good reviews therefore r
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 
+from app.core.enums import VerificationStatus
+from app.models import TechnicianProfile
 from app.schemas import TechnicianCardOut
+from app.services.samples import bookable
 
 PRIOR_REVIEWS = 5
 DEFAULT_MEAN = 4.0
 
 
-def marketplace_mean(cards: Sequence[TechnicianCardOut]) -> float:
+@dataclass(slots=True)
+class Rank:
+    """The few figures ranking needs, much cheaper to build than a full card."""
+
+    rating: float
+    review_count: int
+    completed_jobs: int
+    verified: bool
+    available_today: bool
+    response_minutes: int | None
+    response_rate: float | None
+    reliability: float | None
+
+
+def rank_of(tech: TechnicianProfile) -> Rank:
+    return Rank(
+        rating=float(tech.rating_average or 0),
+        review_count=tech.review_count,
+        completed_jobs=tech.completed_jobs,
+        verified=tech.verification_status == VerificationStatus.VERIFIED and bookable(tech.user),
+        available_today=tech.available_today,
+        response_minutes=tech.response_minutes,
+        response_rate=tech.response_rate,
+        reliability=tech.reliability,
+    )
+
+
+def marketplace_mean(cards: Sequence[TechnicianCardOut | Rank]) -> float:
     """Average rating across every review on the marketplace (technicians weighted by reviews)."""
     reviews = sum(c.review_count for c in cards)
     if not reviews:
@@ -28,7 +59,7 @@ def trusted_rating(rating: float, reviews: int, mean: float) -> float:
     return (PRIOR_REVIEWS * mean + rating * reviews) / (PRIOR_REVIEWS + reviews)
 
 
-def recommended_score(card: TechnicianCardOut, mean: float) -> float:
+def recommended_score(card: TechnicianCardOut | Rank, mean: float) -> float:
     """Trusted rating first; then a bonus for many reviews and completed jobs, verification,
     fast replies and being available today; minus a penalty for slow or missing replies and for
     unreliability (cancellations, late appointment cancellations, lost disputes)."""

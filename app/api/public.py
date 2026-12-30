@@ -1,20 +1,22 @@
+import math
+from datetime import timedelta
 from statistics import median
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from app import schemas as s
 from app.core.deps import DB
 from app.core.enums import AccountStatus, RequestStatus, ServiceMode, VerificationStatus
-from app.core.security import aware
+from app.core.security import aware, utcnow
 from app.models import RepairRequest, ServiceCategory, TechnicianProfile, User
 from app.services.availability import availability
 from app.services.core import category_out, technician_card, technician_detail
 from app.services.geo import distance_km
-from app.services.ranking import marketplace_mean, recommended_score, trusted_rating
-from app.services.samples import sample_email_clause, samples_are_live
+from app.services.ranking import marketplace_mean, rank_of, recommended_score, trusted_rating
+from app.services.samples import is_sample, sample_email_clause, samples_are_live
 
 router = APIRouter(tags=["marketplace"])
 
@@ -22,10 +24,19 @@ LISTED_STATUSES = (VerificationStatus.VERIFIED, VerificationStatus.PENDING)
 Sort = Literal["recommended", "rating", "reviews", "experience", "price-low", "nearest"]
 
 
-def _listed():
-    """Technicians visible in the marketplace. Pending applicants are listed without the verified badge."""
-    return (
-        select(TechnicianProfile)
+def _cacheable(response: Response) -> None:
+    """These pages are the same for every visitor: browsers and the hosting edge may keep them briefly."""
+    response.headers["Cache-Control"] = "public, max-age=30, s-maxage=60, stale-while-revalidate=300"
+
+
+PUBLIC_CACHE = [Depends(_cacheable)]
+
+
+def _listed(*columns):
+    """Technicians visible in the marketplace. Pending applicants are listed without the verified badge.
+    Pass columns to read only those instead of whole profiles."""
+    stmt = (
+        select(*(columns or (TechnicianProfile,)))
         .join(User, User.id == TechnicianProfile.user_id)
         .where(
             User.status == AccountStatus.ACTIVE,
@@ -33,32 +44,32 @@ def _listed():
             TechnicianProfile.verification_status.in_(LISTED_STATUSES),
             TechnicianProfile.services.any(),
         )
-        .options(selectinload(TechnicianProfile.services))
     )
+    return stmt if columns else stmt.options(selectinload(TechnicianProfile.services))
 
 
-def _counted():
+def _counted(*columns):
     """Technicians behind the public numbers: sample profiles don't count on the live site."""
-    stmt = _listed()
+    stmt = _listed(*columns)
     return stmt if samples_are_live() else stmt.where(~sample_email_clause())
 
 
 def _category_stats(db: DB) -> dict[str, tuple[int, float]]:
     stats: dict[str, list[float]] = {}
-    for tech in db.scalars(_counted()).all():
-        for slug in tech.category_slugs or []:
-            stats.setdefault(slug, []).append(float(tech.rating_average or 0))
+    for slugs, rating in db.execute(_counted(TechnicianProfile.category_slugs, TechnicianProfile.rating_average)):
+        for slug in slugs or []:
+            stats.setdefault(slug, []).append(float(rating or 0))
     return {k: (len(v), sum(v) / len(v) if v else 0.0) for k, v in stats.items()}
 
 
-@router.get("/categories", response_model=list[s.CategoryOut])
+@router.get("/categories", response_model=list[s.CategoryOut], dependencies=PUBLIC_CACHE)
 def list_categories(db: DB):
     stats = _category_stats(db)
     rows = db.scalars(select(ServiceCategory).where(ServiceCategory.is_active).order_by(ServiceCategory.sort_order)).all()
     return [category_out(c, *stats.get(c.slug, (0, 0.0))) for c in rows]
 
 
-@router.get("/categories/{slug}", response_model=s.CategoryOut)
+@router.get("/categories/{slug}", response_model=s.CategoryOut, dependencies=PUBLIC_CACHE)
 def get_category(slug: str, db: DB):
     category = db.scalar(select(ServiceCategory).where(ServiceCategory.slug == slug, ServiceCategory.is_active))
     if category is None:
@@ -66,7 +77,7 @@ def get_category(slug: str, db: DB):
     return category_out(category, *_category_stats(db).get(slug, (0, 0.0)))
 
 
-@router.get("/technicians", response_model=s.Page[s.TechnicianCardOut])
+@router.get("/technicians", response_model=s.Page[s.TechnicianCardOut], dependencies=PUBLIC_CACHE)
 def list_technicians(
     db: DB,
     q: str | None = Query(default=None, max_length=120),
@@ -111,40 +122,37 @@ def list_technicians(
 
         techs = [t for t in techs if needle in haystack(t)]
 
-    cards = [technician_card(t) for t in techs]
+    # Order first, then build full cards for the requested page only.
+    ranks = [rank_of(t) for t in techs]
+    mean = marketplace_mean(ranks)
+    distances: dict[str, float] = {}
     if lat is not None and lng is not None:
-        by_id = {t.slug: t for t in techs}
-        cards = [
-            c.model_copy(update={"distance_km": round(distance_km(lat, lng, t.latitude, t.longitude), 1)})
-            if (t := by_id[c.id]).has_location
-            else c
-            for c in cards
-        ]
+        distances = {t.slug: round(distance_km(lat, lng, t.latitude, t.longitude), 1) for t in techs if t.has_location}
+    rows = list(zip(techs, ranks, strict=True))
     if sort == "nearest":
         # Technicians who pinned their workshop come first, closest first; the rest keep their order.
-        cards.sort(key=lambda c: (c.distance_km is None, c.distance_km or 0))
+        rows.sort(key=lambda row: distances.get(row[0].slug, math.inf))
     elif sort == "rating":
         # A trusted rating, so one 5-star review doesn't outrank dozens of good ones.
-        mean = marketplace_mean(cards)
-        cards.sort(key=lambda c: (trusted_rating(c.rating, c.review_count, mean), c.review_count), reverse=True)
+        rows.sort(key=lambda row: (trusted_rating(row[1].rating, row[1].review_count, mean), row[1].review_count), reverse=True)
     elif sort == "reviews":
-        cards.sort(key=lambda c: c.review_count, reverse=True)
+        rows.sort(key=lambda row: row[1].review_count, reverse=True)
     elif sort == "experience":
-        cards.sort(key=lambda c: c.experience_years, reverse=True)
+        rows.sort(key=lambda row: row[0].years_experience, reverse=True)
     elif sort == "price-low":
-        cards.sort(key=lambda c: c.starting_price)
+        rows.sort(key=lambda row: min((item.price_cents for item in row[0].services), default=0))
     else:
-        mean = marketplace_mean(cards)
-        cards.sort(key=lambda c: recommended_score(c, mean), reverse=True)
-    cards.sort(key=lambda c: c.sample)  # stable: real technicians first, each group in the chosen order
-    return s.Page(items=cards[offset : offset + limit], total=len(cards), limit=limit, offset=offset)
+        rows.sort(key=lambda row: recommended_score(row[1], mean), reverse=True)
+    rows.sort(key=lambda row: is_sample(row[0].user))  # stable: real technicians first, each group in the chosen order
+    page = [technician_card(t).model_copy(update={"distance_km": distances.get(t.slug)}) for t, _ in rows[offset : offset + limit]]
+    return s.Page(items=page, total=len(rows), limit=limit, offset=offset)
 
 
 def within_radius(tech: TechnicianProfile, lat: float, lng: float) -> bool:
     return distance_km(lat, lng, tech.latitude, tech.longitude) <= (tech.service_radius_km or 0)
 
 
-@router.get("/technicians/{slug}", response_model=s.TechnicianDetailOut)
+@router.get("/technicians/{slug}", response_model=s.TechnicianDetailOut, dependencies=PUBLIC_CACHE)
 def get_technician(slug: str, db: DB):
     tech = db.scalar(_listed().where(TechnicianProfile.slug == slug))
     if tech is None:
@@ -161,14 +169,15 @@ def technician_availability(slug: str, db: DB, days: int = Query(default=7, ge=1
     return availability(db, tech, days)
 
 
-@router.get("/stats", response_model=s.PlatformStatsOut)
+@router.get("/stats", response_model=s.PlatformStatsOut, dependencies=PUBLIC_CACHE)
 def platform_stats(db: DB):
-    verified = db.scalars(_counted().where(TechnicianProfile.verification_status == VerificationStatus.VERIFIED)).all()
+    columns = (TechnicianProfile.completed_jobs, TechnicianProfile.review_count, TechnicianProfile.rating_average, User.city)
+    verified = db.execute(_counted(*columns).where(TechnicianProfile.verification_status == VerificationStatus.VERIFIED)).all()
     completed = db.scalar(select(func.count(RepairRequest.id)).where(RepairRequest.status == RequestStatus.COMPLETED)) or 0
     lifetime_jobs = sum(t.completed_jobs for t in verified)
     reviews = sum(t.review_count for t in verified)
     avg = sum(float(t.rating_average) * t.review_count for t in verified) / reviews if reviews else 0
-    cities = sorted({t.user.city for t in verified if t.user.city})
+    cities = sorted({t.city for t in verified if t.city})
     return s.PlatformStatsOut(
         devices_repaired=max(lifetime_jobs, completed),
         average_rating=round(avg, 1),
@@ -179,7 +188,12 @@ def platform_stats(db: DB):
 
 
 def _median_response(db: DB) -> str:
-    rows = db.execute(select(RepairRequest.created_at, RepairRequest.accepted_at).where(RepairRequest.accepted_at.is_not(None))).all()
+    recent = utcnow() - timedelta(days=180)
+    rows = db.execute(
+        select(RepairRequest.created_at, RepairRequest.accepted_at).where(
+            RepairRequest.accepted_at.is_not(None), RepairRequest.created_at >= recent
+        )
+    ).all()
     minutes = [(aware(acc) - aware(created)).total_seconds() / 60 for created, acc in rows]
     minutes = [m for m in minutes if m >= 0]
     if not minutes:

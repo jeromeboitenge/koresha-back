@@ -9,9 +9,12 @@ from app.core.enums import ActivityTone, UserRole
 from app.core.ratelimit import limiter
 from app.core.security import utcnow, verify_password
 from app.models import PushToken, User
+from app.services import notify_email
 from app.services.account_deletion import CannotDelete, delete_account
 from app.services.core import log_activity, user_out
-from app.services.email import EmailDeliveryError
+from app.services.email import EmailDeliveryError, send_email
+from app.services.email_templates import EmailContent, render
+from app.services.notify_email import site_url
 from app.services.verification import issue_code
 
 router = APIRouter(prefix="/users", tags=["account"])
@@ -20,13 +23,38 @@ log = logging.getLogger("koresha.account")
 PREFERENCE_KEYS = {"requestUpdates", "messages", "reminders", "sms", "marketing", "twoFactor"}
 
 
+def _warn_old_address(address: str, name: str, first_name: str) -> None:
+    email = render(
+        EmailContent(
+            subject="Your Koresha email address was changed",
+            preheader="If this wasn't you, contact Koresha right away.",
+            heading="Your email address was changed",
+            greeting_name=first_name,
+            paragraphs=[
+                "The email address of your Koresha account was just changed, so this address no longer signs in.",
+                "If this wasn't you, contact Koresha right away: someone may have access to your account.",
+            ],
+            reason="You're receiving this because this address belonged to a Koresha account until now.",
+        ),
+        site_url(),
+    )
+    try:
+        send_email(to=address, to_name=name, subject=email.subject, text=email.text, html=email.html)
+    except EmailDeliveryError:
+        log.warning("Could not tell the previous address about an email change")
+
+
 @router.patch("/me", response_model=s.UserOut)
-def update_me(data: s.ProfileUpdateIn, user: CurrentUser, db: DB):
+@limiter.limit("60/hour")
+def update_me(request: Request, data: s.ProfileUpdateIn, user: CurrentUser, db: DB):
     if data.full_name is not None:
         first, _, last = data.full_name.partition(" ")
         user.first_name, user.last_name = first.strip(), last.strip()
     email_changed = data.email is not None and data.email != user.email
+    old_email = user.email
     if email_changed:
+        if not data.current_password or not verify_password(data.current_password, user.password_hash):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Enter your current password to change your email")
         if db.scalar(select(User.id).where(User.email == data.email)):
             raise HTTPException(status.HTTP_409_CONFLICT, "That email is already in use")
         user.email = data.email
@@ -52,6 +80,9 @@ def update_me(data: s.ProfileUpdateIn, user: CurrentUser, db: DB):
             log.exception("Could not send the verification email to user %s", user.id)
     db.commit()
     db.refresh(user)
+    if email_changed:
+        name, first_name = user.name, user.first_name
+        notify_email.dispatch(lambda: _warn_old_address(old_email, name, first_name))
     return user_out(user)
 
 

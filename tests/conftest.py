@@ -1,6 +1,8 @@
 import os
 
-os.environ["DATABASE_URL"] = "sqlite://"
+# In-memory SQLite by default; set TEST_DATABASE_URL to an empty PostgreSQL database to test on that
+# (CI does both). Its tables are dropped and recreated.
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or "sqlite://"
 os.environ["RATE_LIMIT_ENABLED"] = "false"
 os.environ["ALLOW_DEV_TOKENS"] = "true"
 
