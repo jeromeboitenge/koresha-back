@@ -5,6 +5,9 @@ import os
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or "sqlite://"
 os.environ["RATE_LIMIT_ENABLED"] = "false"
 os.environ["ALLOW_DEV_TOKENS"] = "true"
+# The seeded jobs were paid in cash; most tests need a balance to withdraw (see test_trust.py for the default).
+os.environ["CASH_JOBS_WITHDRAWABLE"] = "true"
+os.environ["PAYOUT_CHANGE_HOLD_HOURS"] = "0"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

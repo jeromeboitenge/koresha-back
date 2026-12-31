@@ -35,6 +35,7 @@ from app.models import (
     User,
     UserSession,
 )
+from app.services import two_factor
 from app.services.accounts import (
     DEFAULT_PREFERENCES,
     SUPPORT_VIEW_AGENT,
@@ -272,6 +273,34 @@ def reset_user_password(user_id: str, admin: AdminUser, db: DB):
     return s.TemporaryPasswordOut(user=_admin_user_out(user), temporary_password=password)
 
 
+@router.post("/users/{user_id}/two-factor/off", response_model=s.Ok)
+def turn_off_two_factor(user_id: str, admin: AdminUser, db: DB):
+    """Someone lost both their phone and their recovery codes. Check who they are before using this."""
+    user = _other_user(db, admin, user_id, "turn off two-factor sign-in for")
+    if user.two_factor_enabled_at is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Two-factor sign-in is not on for this account")
+    two_factor.turn_off(user)
+    db.execute(update(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None)).values(revoked_at=utcnow()))
+    notify(
+        db,
+        user.id,
+        NotificationKind.SYSTEM,
+        "Two-factor sign-in was turned off by support",
+        "If you didn't ask for this, change your password and contact Koresha right away.",
+        email=True,
+    )
+    log_activity(
+        db,
+        "user.two_factor_off",
+        "Two-factor sign-in turned off",
+        f"{admin.name} turned it off for {user.name}.",
+        ActivityTone.AMBER,
+        admin.id,
+    )
+    db.commit()
+    return s.Ok(message="Two-factor sign-in is off. They have been signed out everywhere.")
+
+
 @router.post("/users/{user_id}/support-view", response_model=s.SupportViewOut)
 def start_support_view(user_id: str, request: Request, admin: AdminUser, db: DB):
     """See the app exactly as this person does, read-only, for a short time. Logged, and listed in their devices."""
@@ -465,6 +494,7 @@ def moderate(item_id: str, data: s.ModerationActionIn, admin: AdminUser, db: DB)
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Review not found")
         if data.action not in ("approve", "hide"):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Reviews can be approved or hidden")
+        review.held = False
         review.status = ReviewStatus.VISIBLE if data.action == "approve" else ReviewStatus.HIDDEN
         db.flush()
         recalculate_rating(db, review.technician)

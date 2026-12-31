@@ -30,6 +30,7 @@ from app.models import (
 )
 from app.services.core import notify
 from app.services.settlement import close_request
+from app.services.two_factor import turn_off
 
 DELETED_DOMAIN = "deleted.koresha"
 OPEN_STATUSES = (RequestStatus.PENDING, RequestStatus.ACCEPTED, RequestStatus.IN_PROGRESS)
@@ -86,6 +87,7 @@ def delete_account(db: Session, user: User) -> None:
         tech.latitude = None
         tech.longitude = None
         tech.payout_method = None  # a mobile-money number is personal data
+        tech.payout_method_changed_at = None
     db.execute(update(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None)).values(revoked_at=now))
 
     user.email = f"deleted-{user.id.hex}@{DELETED_DOMAIN}"
@@ -93,6 +95,7 @@ def delete_account(db: Session, user: User) -> None:
     user.phone = user.city = user.avatar_url = user.status_reason = None
     user.password_hash = hash_password(secrets.token_urlsafe(32))  # nobody knows it
     user.preferences = {}
+    turn_off(user)
     user.email_verified_at = None
     user.status = AccountStatus.SUSPENDED  # can't sign in; hidden from the marketplace
     user.deleted_at = now

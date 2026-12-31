@@ -14,6 +14,7 @@ from app.core.enums import (
     PaymentStatus,
     QuoteStatus,
     RequestStatus,
+    ReviewStatus,
     UserRole,
 )
 from app.core.ratelimit import limiter
@@ -37,6 +38,7 @@ from app.services.core import (
     dollars,
     log_activity,
     notify,
+    notify_admins,
     recalculate_rating,
     request_out,
     requests_out,
@@ -45,6 +47,7 @@ from app.services.core import (
 )
 from app.services.media import MediaUploadError, parse_photo, store_request_photo
 from app.services.reminders import format_when, is_urgent, request_details
+from app.services.review_checks import reason_to_hold
 from app.services.samples import ensure_bookable
 from app.services.settlement import close_request, has_payment
 from app.services.stats import refresh_technician_stats
@@ -642,8 +645,28 @@ def review_request(request_id: str, data: s.ReviewCreateIn, user: VerifiedCustom
     review = Review(
         request_id=req.id, customer_id=user.id, technician_id=req.technician_id, device=req.device, rating=data.rating, comment=data.comment
     )
+    if reason := reason_to_hold(db, req):
+        review.held, review.status, review.flag_reason = True, ReviewStatus.FLAGGED, reason
     db.add(review)
     db.flush()
+    if review.held:
+        notify_admins(
+            db,
+            NotificationKind.REVIEW,
+            "A review needs checking",
+            f"{user.name} about {req.technician.user.name}. {reason}.",
+            "/admin/dashboard?section=moderation",
+        )
+        notify(
+            db,
+            user.id,
+            NotificationKind.REVIEW,
+            "Thank you, we're checking your review",
+            "Koresha checks some reviews before publishing them, so everyone can trust the ratings.",
+        )
+        db.commit()
+        db.refresh(review)
+        return review_out(review)
     recalculate_rating(db, req.technician)
     notify(
         db,

@@ -25,6 +25,7 @@ from app.services.core import (
     with_unique_number,
 )
 from app.services.media import MediaUploadError, parse_photo, store_profile_photo
+from app.services.reminders import format_when
 
 router = APIRouter(prefix="/technician/me", tags=["technician workspace"])
 
@@ -116,13 +117,15 @@ def set_payout_method(data: s.PayoutMethodIn, tech: CurrentTechnician, db: DB):
     """Where withdrawals are sent, e.g. "MTN MoMo · 0788 123 456"."""
     method = data.label.strip()
     if tech.payout_method and method != tech.payout_method:
+        tech.payout_method_changed_at = utcnow()
+        hours = get_settings().payout_change_hold_hours
         # Someone who got into the account would change this first: tell its owner.
         notify(
             db,
             tech.user_id,
             NotificationKind.PAYOUT,
             "Your payout method was changed",
-            f"Withdrawals now go to {method}. If this wasn't you, change your password and contact Koresha.",
+            f"Withdrawals go to {method}, starting in {hours} hours. If this wasn't you, change your password and contact Koresha.",
             "/technician/dashboard?section=earnings",
             email=True,
         )
@@ -206,6 +209,13 @@ def is_settled(completed_at, confirmed_at, now) -> bool:
     return confirmed_at is not None or aware(completed_at) <= now - timedelta(days=get_settings().auto_confirm_days)
 
 
+def _paused_until(tech: TechnicianProfile):
+    if tech.payout_method_changed_at is None:
+        return None
+    until = aware(tech.payout_method_changed_at) + timedelta(hours=get_settings().payout_change_hold_hours)
+    return until if until > utcnow() else None
+
+
 def _earnings(db: DB, tech: TechnicianProfile) -> s.EarningsOut:
     rows = db.execute(
         select(RepairRequest.id, RepairRequest.completed_at, RepairRequest.confirmed_at, RepairRequest.estimate_cents).where(
@@ -221,10 +231,11 @@ def _earnings(db: DB, tech: TechnicianProfile) -> s.EarningsOut:
     kept = [r for r in rows if r.id not in refunded]
     now = utcnow()
     jobs = [(aware(r.completed_at), _net(r.estimate_cents)) for r in kept]
-    # With online payments on, Koresha only owes what it collected: repairs paid in cash went straight
-    # to the technician and can't be withdrawn again. Balances from before the first online payment stay.
+    # Koresha only owes what it collected: repairs paid in cash went straight to the technician. If cash
+    # jobs may be withdrawn, that ends with the first online payment (older balances stay).
     payable = kept
-    if payments.enabled():
+    cash_counts = get_settings().cash_jobs_withdrawable
+    if payments.enabled() or not cash_counts:
         paid = set(
             db.scalars(
                 select(Payment.request_id)
@@ -233,7 +244,7 @@ def _earnings(db: DB, tech: TechnicianProfile) -> s.EarningsOut:
             )
         )
         started = db.scalar(select(func.min(Payment.created_at)))
-        payable = [r for r in kept if r.id in paid or started is None or aware(r.completed_at) < aware(started)]
+        payable = [r for r in kept if r.id in paid or (cash_counts and (started is None or aware(r.completed_at) < aware(started)))]
     settled = sum(_net(r.estimate_cents) for r in payable if r.id not in held and is_settled(r.completed_at, r.confirmed_at, now))
     awaiting = sum(_net(r.estimate_cents) for r in payable) - settled
 
@@ -268,6 +279,8 @@ def _earnings(db: DB, tech: TechnicianProfile) -> s.EarningsOut:
         jobs_this_month=len(this_month),
         average_job_value=dollars(lifetime // len(jobs)) if jobs else 0,
         platform_fee_percent=get_settings().platform_fee_percent,
+        cash_jobs_withdrawable=cash_counts,
+        withdrawals_paused_until=_paused_until(tech),
         monthly=monthly,
         weekly=weekly,
         payouts=[
@@ -299,6 +312,11 @@ def withdraw(data: s.WithdrawIn, tech: CurrentTechnician, db: DB):
     current = _earnings(db, tech)
     if not tech.payout_method:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Add a payout method first")
+    if until := _paused_until(tech):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Your payout account just changed, so withdrawals are paused until {format_when(until)} to protect you",
+        )
     if data.amount > current.available_balance:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Amount exceeds your available balance")
     last_payout = db.scalar(select(func.max(Payout.created_at)).where(Payout.technician_id == tech.id))

@@ -78,6 +78,7 @@ class UserOut(Schema):
     technician_slug: str | None = None
     verification_status: VerificationStatus | None = None
     preferences: dict
+    two_factor_enabled: bool = False
     created_at: datetime
 
 
@@ -106,6 +107,8 @@ class LoginIn(Schema):
     email: Email
     password: str = Field(min_length=1, max_length=128)
     remember_me: bool = True
+    # Two-factor sign-in: from the authenticator app, or a recovery code.
+    code: str | None = Field(default=None, max_length=32)
 
 
 class AuthOut(Schema):
@@ -158,6 +161,27 @@ class ResetPasswordIn(Schema):
 class ChangePasswordIn(Schema):
     current_password: str = Field(min_length=1, max_length=128)
     new_password: Password
+
+
+class TwoFactorSetupIn(Schema):
+    password: str = Field(min_length=1, max_length=128)
+
+
+class TwoFactorSetupOut(Schema):
+    key: str  # to type in when the QR code can't be scanned
+    qr_code: str  # an SVG image as a data: address
+
+
+class TwoFactorCodeIn(Schema):
+    code: str = Field(min_length=6, max_length=32)
+
+
+class TwoFactorOffIn(TwoFactorCodeIn):
+    password: str = Field(min_length=1, max_length=128)
+
+
+class RecoveryCodesOut(Schema):
+    recovery_codes: list[str]  # shown once
 
 
 class SessionOut(Schema):
@@ -282,7 +306,19 @@ class AvailabilityDayOut(Schema):
     slots: list[SlotOut]
 
 
+class TrustFact(Schema):
+    key: Literal["identity", "repairs", "reviews", "reliability", "answers"]
+    ok: bool | None  # null: not enough activity to say
+    value: str
+
+
+class TrustOut(Schema):
+    level: Literal["unverified", "verified", "trusted", "highly_trusted"]
+    facts: list[TrustFact]
+
+
 class TechnicianDetailOut(TechnicianCardOut):
+    trust: TrustOut | None = None
     working_hours: dict[str, list[str] | None] = {}
     latitude: float | None = None
     longitude: float | None = None
@@ -585,6 +621,7 @@ class MessageOut(Schema):
     body: str
     created_at: datetime
     read_at: datetime | None = None  # when the other person saw it
+    warning: str | None = None  # looks like a scam: shown to the person receiving it
 
 
 class PresenceOut(Schema):
@@ -738,6 +775,10 @@ class EarningsOut(Schema):
     jobs_this_month: int
     average_job_value: float
     platform_fee_percent: int
+    # False: only repairs paid through Koresha reach the balance.
+    cash_jobs_withdrawable: bool = False
+    # Withdrawals are paused until then because the payout account just changed.
+    withdrawals_paused_until: datetime | None = None
     monthly: list[EarningsPoint]
     weekly: list[EarningsPoint]
     payouts: list[PayoutOut]
