@@ -191,7 +191,7 @@ def _median_response(db: DB) -> str:
     recent = utcnow() - timedelta(days=180)
     rows = db.execute(
         select(RepairRequest.created_at, RepairRequest.accepted_at).where(
-            RepairRequest.accepted_at.is_not(None), RepairRequest.created_at >= recent
+            RepairRequest.accepted_at.is_not(None), RepairRequest.post_id.is_(None), RepairRequest.created_at >= recent
         )
     ).all()
     minutes = [(aware(acc) - aware(created)).total_seconds() / 60 for created, acc in rows]

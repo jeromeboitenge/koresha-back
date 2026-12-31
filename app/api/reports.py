@@ -35,7 +35,7 @@ def report(_: AdminUser, db: DB, days: int = Query(default=30, ge=7, le=365)):
     completed = [r for r in reqs if r.status == RequestStatus.COMPLETED]
     closed = [r for r in reqs if r.status in CLOSED]
     cancelled = [r for r in reqs if r.status in (RequestStatus.CANCELLED, RequestStatus.DECLINED)]
-    accept_times = [aware(r.accepted_at) - aware(r.created_at) for r in reqs if r.accepted_at]
+    accept_times = [aware(r.accepted_at) - aware(r.created_at) for r in reqs if r.accepted_at and r.post_id is None]
     disputes = db.scalars(select(Dispute).where(Dispute.created_at >= since)).unique().all()
     refunded = {d.request_id for d in disputes if d.outcome == DisputeOutcome.REFUND}
     payments = db.scalars(select(Payment).where(Payment.created_at >= since)).unique().all()
@@ -51,7 +51,7 @@ def report(_: AdminUser, db: DB, days: int = Query(default=30, ge=7, le=365)):
             row["completed"] += 1
             if r.id not in refunded:
                 row["gross"] += r.estimate_cents
-        if r.accepted_at:
+        if r.accepted_at and r.post_id is None:
             row["accept"].append(aware(r.accepted_at) - aware(r.created_at))
     for d in disputes:
         if d.request.technician_id in by_tech:

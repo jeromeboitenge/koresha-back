@@ -12,8 +12,11 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.security import utcnow
+from app.services.claims import escalate_late_claims
 from app.services.cleanup import purge_expired
+from app.services.job_posts import expire_posts
 from app.services.reminders import send_due_reminders
+from app.services.renewals import renew_verifications
 from app.services.review_requests import send_review_requests
 from app.services.settlement import reconcile_payments
 from app.services.stats import refresh_all_stats
@@ -48,7 +51,7 @@ def _only_one_run(db: Session) -> Iterator[bool]:
 
 
 def run_scheduled_jobs(db: Session, now: datetime | None = None) -> dict:
-    """Payments, reminders and review requests every run; technician stats hourly; cleanup daily.
+    """Payments, reminders and deadlines every run; technician stats hourly; cleanup daily.
     One job failing doesn't stop the others."""
     global _last_stats, _last_cleanup
     now = now or utcnow()
@@ -71,6 +74,9 @@ def run_scheduled_jobs(db: Session, now: datetime | None = None) -> dict:
         run("payments", reconcile_payments)
         run("sent", send_due_reminders)
         run("reviewRequests", send_review_requests)
+        run("lateClaims", escalate_late_claims)
+        run("expiredPosts", expire_posts)
+        run("verifications", renew_verifications)
         if (_last_stats is None or now - _last_stats >= STATS_EVERY) and run("technicianStats", refresh_all_stats):
             _last_stats = now
         if (_last_cleanup is None or now - _last_cleanup >= CLEANUP_EVERY) and run("cleanedUp", purge_expired):

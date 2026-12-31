@@ -67,10 +67,12 @@ def stats(_: AdminUser, db: DB):
     customers = count(select(func.count(User.id)).where(User.role == UserRole.CUSTOMER))
     new_customers = count(select(func.count(User.id)).where(User.role == UserRole.CUSTOMER, User.created_at >= month))
     techs = db.execute(
-        select(TechnicianProfile.verification_status, User.status, User.city).join(User, User.id == TechnicianProfile.user_id)
+        select(TechnicianProfile.verification_status, TechnicianProfile.renewal_requested_at, User.status, User.city).join(
+            User, User.id == TechnicianProfile.user_id
+        )
     ).all()
     verified = [t for t in techs if t.verification_status == VerificationStatus.VERIFIED and t.status == AccountStatus.ACTIVE]
-    pending = [t for t in techs if t.verification_status == VerificationStatus.PENDING]
+    pending = [t for t in techs if t.verification_status == VerificationStatus.PENDING or t.renewal_requested_at is not None]
 
     # Added up by the database, so this stays fast however many repairs there are.
     by_status = {
@@ -380,6 +382,8 @@ def _verification_out(t: TechnicianProfile) -> s.VerificationOut:
         longitude=t.longitude,
         location_accuracy_m=t.location_accuracy_m,
         onboarding_complete=t.onboarding_complete,
+        expires_at=t.verification_expires_at,
+        renewal_requested_at=t.renewal_requested_at,
     )
 
 
@@ -387,7 +391,9 @@ def _verification_out(t: TechnicianProfile) -> s.VerificationOut:
 def verifications(_: AdminUser, db: DB, state: Literal["pending", "verified", "rejected", "all"] = "pending"):
     stmt = select(TechnicianProfile).order_by(TechnicianProfile.verification_submitted_at.desc().nulls_last())
     if state != "all":
-        stmt = stmt.where(TechnicianProfile.verification_status == VerificationStatus(state))
+        wanted = TechnicianProfile.verification_status == VerificationStatus(state)
+        # Verified technicians asking for their yearly check wait in the same queue.
+        stmt = stmt.where(or_(wanted, TechnicianProfile.renewal_requested_at.is_not(None)) if state == "pending" else wanted)
     return [_verification_out(t) for t in db.scalars(stmt).unique().all()]
 
 
@@ -402,12 +408,21 @@ def decide_verification(profile_id: str, data: s.VerificationDecisionIn, admin: 
             status.HTTP_409_CONFLICT,
             "This technician hasn't finished onboarding (email code, profile photo and workplace location).",
         )
+    if new == VerificationStatus.VERIFIED and data.checks is not None and tech.verification_checks and "Identity match" not in data.checks:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Check the technician's identity before verifying them")
     tech.verification_status = new
+    tech.renewal_requested_at = tech.verification_reminded_at = None
+    if new != VerificationStatus.VERIFIED:
+        tech.verification_expires_at = None
+        tech.verification_checks = [{**c, "passed": False} for c in tech.verification_checks or []]
     if data.note:
         tech.verification_note = data.note
     if new == VerificationStatus.VERIFIED:
         tech.verified_at = utcnow()
-        tech.verification_checks = [{**c, "passed": True} for c in tech.verification_checks or []]
+        tech.verification_expires_at = tech.verified_at + timedelta(days=get_settings().verification_valid_days)
+        tech.verification_checks = [
+            {**c, "passed": data.checks is None or c.get("label") in data.checks} for c in tech.verification_checks or []
+        ]
         title, detail, tone = "Technician verified", f"{tech.user.name} passed verification.", ActivityTone.GREEN
         user_msg = "You're verified! Your profile is now live in the marketplace."
     elif new == VerificationStatus.REJECTED:

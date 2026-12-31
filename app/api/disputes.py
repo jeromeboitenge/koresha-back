@@ -22,7 +22,8 @@ from app.core.enums import (
 from app.core.ratelimit import limiter
 from app.core.security import utcnow
 from app.models import Dispute, RepairRequest, RequestUpdate, TechnicianProfile
-from app.services.core import can_open_dispute, dispute_out, log_activity, notify, notify_admins, with_unique_number
+from app.services import handover
+from app.services.core import can_open_dispute, dispute_out, latest_dispute, log_activity, notify, notify_admins, with_unique_number
 from app.services.settlement import lock_request, mark_refund_due
 
 router = APIRouter(tags=["disputes"])
@@ -34,6 +35,8 @@ REASON_TEXT = {
     DisputeReason.OVERCHARGED: "the price wasn't what was agreed",
     DisputeReason.OTHER: "another problem",
 }
+# Problems a second repair can put right. Damage and money need an administrator.
+REPAIRABLE = (DisputeReason.NOT_FIXED, DisputeReason.CAME_BACK)
 OUTCOME_TEXT = {
     DisputeOutcome.REDO: "The technician will repair it again at no cost.",
     DisputeOutcome.REFUND: "The amount of this repair is refunded to the customer.",
@@ -48,10 +51,6 @@ def _load(db: DB, dispute_id: str) -> Dispute:
     return dispute
 
 
-def _latest(db: DB, req: RepairRequest) -> Dispute | None:
-    return db.scalar(select(Dispute).where(Dispute.request_id == req.id).order_by(Dispute.created_at.desc(), Dispute.number.desc()))
-
-
 def _notify_admins(db: DB, title: str, detail: str) -> None:
     notify_admins(db, NotificationKind.SYSTEM, title, detail, "/admin/dashboard?section=disputes")
 
@@ -62,7 +61,7 @@ def open_dispute(request: Request, request_id: str, data: s.DisputeIn, user: Ver
     req = load_request(db, request_id, user, lock=True)
     if req.customer_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
-    if not can_open_dispute(req, _latest(db, req)):
+    if not can_open_dispute(req, latest_dispute(db, req)):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "You can report a problem on a completed repair before confirming it, or later while its warranty lasts",
@@ -133,6 +132,77 @@ def respond(dispute_id: str, data: s.DisputeResponseIn, user: CurrentUser, db: D
     return dispute_out(dispute)
 
 
+@router.post("/disputes/{dispute_id}/accept", response_model=s.DisputeOut)
+def accept_claim(dispute_id: str, user: CurrentUser, db: DB):
+    """The technician agrees to repair it again for free, so nobody waits for an administrator."""
+    dispute = _load(db, dispute_id)
+    req = dispute.request
+    if req.technician.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Dispute not found")
+    lock_request(db, dispute.request_id)
+    db.refresh(dispute, ["status"])
+    if dispute.status != DisputeStatus.OPEN:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This dispute is closed")
+    if dispute.reason not in REPAIRABLE:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Koresha has to decide this kind of problem. Send your answer instead.")
+    now = utcnow()
+    dispute.status = DisputeStatus.RESOLVED
+    dispute.outcome = DisputeOutcome.REDO
+    dispute.accepted_by_technician = True
+    dispute.technician_responded_at = dispute.technician_responded_at or now
+    dispute.resolved_at = now
+    dispute.escalated_at = None  # the repair has its own deadline
+    dispute.resolution_note = f"{user.first_name} agreed to repair it again at no cost."
+    _start_redo(req)
+    db.add(RequestUpdate(request_id=req.id, author_id=user.id, text=f"{user.first_name} will repair it again at no cost."))
+    notify(
+        db,
+        req.customer_id,
+        NotificationKind.REQUEST,
+        f"{user.first_name} will repair your {req.device} again for free",
+        "Arrange when to hand it over. Koresha steps in if it isn't finished in time.",
+        "/customer/dashboard?section=requests",
+        email=True,
+    )
+    log_activity(db, "dispute.accepted", "Free repair agreed", f"{dispute.code} on {req.code}.", ActivityTone.GREEN, user.id)
+    db.commit()
+    db.refresh(dispute)
+    return dispute_out(dispute)
+
+
+def _start_redo(req: RepairRequest) -> None:
+    """The device changes hands again: ask for fresh handover codes (the earlier dates stay in the updates)."""
+    req.received_at = req.returned_at = None
+    handover.new_code(req)
+
+
+@router.post("/disputes/{dispute_id}/redone", response_model=s.DisputeOut)
+def finish_redo(dispute_id: str, user: CurrentUser, db: DB):
+    """The technician finished the free second repair. The customer can report again if it still fails."""
+    dispute = _load(db, dispute_id)
+    req = dispute.request
+    if req.technician.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Dispute not found")
+    lock_request(db, dispute.request_id)
+    db.refresh(dispute, ["redone_at"])
+    if dispute.outcome != DisputeOutcome.REDO or dispute.redone_at is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "There is no free repair to finish here")
+    dispute.redone_at = utcnow()
+    db.add(RequestUpdate(request_id=req.id, author_id=user.id, text=f"{user.first_name} finished the free repair."))
+    notify(
+        db,
+        req.customer_id,
+        NotificationKind.REQUEST,
+        f"Your {req.device} was repaired again",
+        "Check it. If the problem is still there, report it from your requests.",
+        "/customer/dashboard?section=requests",
+        email=True,
+    )
+    db.commit()
+    db.refresh(dispute)
+    return dispute_out(dispute)
+
+
 @router.post("/disputes/{dispute_id}/withdraw", response_model=s.DisputeOut)
 def withdraw(dispute_id: str, user: CurrentUser, db: DB):
     dispute = _load(db, dispute_id)
@@ -173,8 +243,11 @@ def resolve(dispute_id: str, data: s.DisputeResolveIn, admin: AdminUser, db: DB)
     dispute.resolved_by_id = admin.id
     dispute.resolved_at = utcnow()
     decision = OUTCOME_TEXT[data.outcome]
+    dispute.escalated_at = None  # a free repair has its own deadline
     if data.outcome == DisputeOutcome.REFUND:
         mark_refund_due(db, req)
+    elif data.outcome == DisputeOutcome.REDO:
+        _start_redo(req)
     db.add(RequestUpdate(request_id=req.id, author_id=admin.id, text=f"Koresha resolved {dispute.code}: {decision}"))
     for user_id, link in (
         (req.customer_id, "/customer/dashboard?section=requests"),

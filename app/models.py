@@ -92,6 +92,9 @@ class User(TimestampMixin, Base):
     two_factor_nonce: Mapped[str | None] = mapped_column(String(32))
     two_factor_last_step: Mapped[int | None] = mapped_column(BigInteger)
     recovery_codes: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    # Inviting others (app.services.referrals). The code is created the first time it is needed.
+    referral_code: Mapped[str | None] = mapped_column(String(16), unique=True)
+    referred_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"), index=True)
 
     technician: Mapped[TechnicianProfile | None] = relationship(back_populates="user", uselist=False)
 
@@ -226,6 +229,10 @@ class TechnicianProfile(TimestampMixin, Base):
     verification_checks: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     verification_submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Checks are repeated every year (app.services.renewals). Null = no expiry (sample profiles).
+    verification_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    verification_reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    renewal_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     payout_method: Mapped[str | None] = mapped_column(String(120))
     payout_method_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     latitude: Mapped[float | None] = mapped_column(Float)
@@ -329,6 +336,19 @@ class RepairRequest(TimestampMixin, Base):
     quote_responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The technician's warranty when the job was completed, so later profile changes don't alter it.
     warranty_days: Mapped[int | None] = mapped_column(Integer)
+    # The quote's lines (labour, parts, other), and the lines of the price that was agreed.
+    # [{"kind": "part", "label": "Screen", "amountCents": 100, "partType": "original"}]
+    quote_items: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    price_items: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    # Handing the device over and back (app.services.handover). The codes are derived, never stored.
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    code_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    code_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # Where the request came from: a posted problem, one of the customer's saved devices, their business.
+    post_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("job_posts.id", ondelete="SET NULL"), index=True)
+    device_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("devices.id", ondelete="SET NULL"), index=True)
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("organizations.id", ondelete="SET NULL"), index=True)
     # Requests sent together to several technicians to compare quotes share a group id.
     group_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
     # When the customer was asked to review the finished repair (sent once).
@@ -380,6 +400,8 @@ class RequestPhoto(Base):
     request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="CASCADE"), nullable=False, index=True)
     author_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
     url: Mapped[str] = mapped_column(Text, nullable=False)
+    # "received" or "returned": the device's condition when it changed hands. Empty = an ordinary photo.
+    stage: Mapped[str] = mapped_column(String(12), nullable=False, default="", server_default="")
     created_at: Mapped[datetime] = created_col()
 
 
@@ -404,6 +426,12 @@ class Dispute(TimestampMixin, Base):
     resolution_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     resolved_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The technician agreed to repair it again without waiting for an administrator.
+    accepted_by_technician: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    # The free second repair (outcome "redo") is finished.
+    redone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Administrators were told that the technician missed the deadline to answer or to repair.
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     request: Mapped[RepairRequest] = relationship(lazy="joined")
 
@@ -575,6 +603,167 @@ class Payment(TimestampMixin, Base):
     @property
     def code(self) -> str:
         return f"PAY-{self.number}"
+
+
+# ----------------------------------------------------------- posted problems and offers
+
+
+class JobPost(TimestampMixin, Base):
+    """A problem a customer describes once; nearby verified technicians answer with offers."""
+
+    __tablename__ = "job_posts"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    number: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    category_slug: Mapped[str] = mapped_column(String(100), nullable=False)
+    device: Mapped[str] = mapped_column(String(160), nullable=False)
+    issue: Mapped[str] = mapped_column(Text, nullable=False)
+    service_mode: Mapped[ServiceMode] = mapped_column(enum_type(ServiceMode, "post_service_mode"), nullable=False)
+    # Technicians see the area and their distance, never the exact position or the contact details.
+    area: Mapped[str] = mapped_column(String(160), nullable=False)
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    preferred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    contact_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    contact: Mapped[str] = mapped_column(String(320), nullable=False)
+    photos: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    device_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("devices.id", ondelete="SET NULL"))
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("organizations.id", ondelete="SET NULL"))
+
+    customer: Mapped[User] = relationship(lazy="joined")
+    offers: Mapped[list[JobOffer]] = relationship(
+        order_by="JobOffer.created_at", back_populates="post", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+    __table_args__ = (Index("ix_job_posts_status_expires", "status", "expires_at"),)
+
+    @property
+    def code(self) -> str:
+        return f"JOB-{self.number}"
+
+
+class JobOffer(TimestampMixin, Base):
+    __tablename__ = "job_offers"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    post_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("job_posts.id", ondelete="CASCADE"), nullable=False)
+    technician_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("technician_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    items: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    message: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
+    ready_in: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    warranty_days: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+
+    post: Mapped[JobPost] = relationship(back_populates="offers")
+    technician: Mapped[TechnicianProfile] = relationship(lazy="joined")
+
+    __table_args__ = (
+        UniqueConstraint("post_id", "technician_id", name="uq_job_offer_technician"),
+        CheckConstraint("amount_cents > 0", name="ck_job_offer_positive"),
+    )
+
+
+# ------------------------------------------------------------------------- proof of work
+
+
+class WorkSample(TimestampMixin, Base):
+    """Before and after photos of a finished repair, public once the customer agrees."""
+
+    __tablename__ = "work_samples"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="CASCADE"), unique=True, nullable=False)
+    technician_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("technician_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    before_url: Mapped[str] = mapped_column(Text, nullable=False)
+    after_url: Mapped[str] = mapped_column(Text, nullable=False)
+    caption: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+
+    request: Mapped[RepairRequest] = relationship(lazy="joined")
+
+
+# ---------------------------------------------------------------- devices and businesses
+
+
+class Organization(TimestampMixin, Base):
+    """A school, office or hotel whose staff share devices and one monthly statement."""
+
+    __tablename__ = "organizations"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    number: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    tin: Mapped[str | None] = mapped_column(String(20))
+    address: Mapped[str] = mapped_column(String(240), nullable=False, default="")
+
+    members: Mapped[list[OrganizationMember]] = relationship(
+        order_by="OrganizationMember.created_at", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class OrganizationMember(Base):
+    """A person belongs to at most one business. The owner sees every repair; staff see their own."""
+
+    __tablename__ = "organization_members"
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(12), nullable=False, default="staff")  # "owner" or "staff"
+    created_at: Mapped[datetime] = created_col()
+
+    user: Mapped[User] = relationship(lazy="joined")
+
+
+class OrganizationInvite(Base):
+    """Waits for the person who owns this (confirmed) email address to accept it."""
+
+    __tablename__ = "organization_invites"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    organization_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
+    created_at: Mapped[datetime] = created_col()
+
+    organization: Mapped[Organization] = relationship(lazy="joined")
+
+    __table_args__ = (UniqueConstraint("organization_id", "email", name="uq_organization_invite_email"),)
+
+
+class Device(TimestampMixin, Base):
+    """A device the customer (or their business) saved, to keep its repairs, receipts and warranties together."""
+
+    __tablename__ = "devices"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    owner_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("organizations.id", ondelete="SET NULL"), index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    category_slug: Mapped[str | None] = mapped_column(String(100))
+    # Serial number or IMEI: only shown to the owner (and their business).
+    serial: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    notes: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+
+
+# ---------------------------------------------------------------------------- referrals
+
+
+class ReferralReward(TimestampMixin, Base):
+    """Owed to someone whose guest finished a first repair. An administrator checks and sends it."""
+
+    __tablename__ = "referral_rewards"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    referrer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    # Unique: one reward per invited person, however many repairs follow.
+    referred_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
+    request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("repair_requests.id", ondelete="SET NULL"))
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)  # pending, sent, rejected
+    reference: Mapped[str | None] = mapped_column(String(160))
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    referrer: Mapped[User] = relationship(foreign_keys=[referrer_id], lazy="joined")
+    referred: Mapped[User] = relationship(foreign_keys=[referred_id], lazy="joined")
 
 
 # ----------------------------------------------------------------------- activity

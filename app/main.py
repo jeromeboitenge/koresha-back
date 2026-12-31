@@ -15,7 +15,23 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import account, admin, auth, disputes, engagement, internal, payments, public, reports, requests, technician
+from app.api import (
+    account,
+    admin,
+    auth,
+    businesses,
+    devices,
+    disputes,
+    engagement,
+    internal,
+    job_posts,
+    payments,
+    public,
+    referrals,
+    reports,
+    requests,
+    technician,
+)
 from app.core.config import get_settings
 from app.core.db import SessionLocal, engine
 from app.core.middleware import BodyLimitMiddleware
@@ -172,6 +188,10 @@ for router in (
     public.router,
     requests.router,
     disputes.router,
+    job_posts.router,
+    devices.router,
+    businesses.router,
+    referrals.router,
     payments.router,
     engagement.router,
     technician.router,
