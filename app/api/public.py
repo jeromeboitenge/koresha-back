@@ -152,21 +152,22 @@ def within_radius(tech: TechnicianProfile, lat: float, lng: float) -> bool:
     return distance_km(lat, lng, tech.latitude, tech.longitude) <= (tech.service_radius_km or 0)
 
 
-@router.get("/technicians/{slug}", response_model=s.TechnicianDetailOut, dependencies=PUBLIC_CACHE)
-def get_technician(slug: str, db: DB):
+def listed_technician(db: DB, slug: str) -> TechnicianProfile:
     tech = db.scalar(_listed().where(TechnicianProfile.slug == slug))
     if tech is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
-    return technician_detail(db, tech)
+    return tech
+
+
+@router.get("/technicians/{slug}", response_model=s.TechnicianDetailOut, dependencies=PUBLIC_CACHE)
+def get_technician(slug: str, db: DB):
+    return technician_detail(db, listed_technician(db, slug))
 
 
 @router.get("/technicians/{slug}/availability", response_model=list[s.AvailabilityDayOut])
 def technician_availability(slug: str, db: DB, days: int = Query(default=7, ge=1, le=14)):
     """Bookable hourly slots for the next days, in Rwanda time. Taken and past slots are marked unavailable."""
-    tech = db.scalar(_listed().where(TechnicianProfile.slug == slug))
-    if tech is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Technician not found")
-    return availability(db, tech, days)
+    return availability(db, listed_technician(db, slug), days)
 
 
 @router.get("/stats", response_model=s.PlatformStatsOut, dependencies=PUBLIC_CACHE)

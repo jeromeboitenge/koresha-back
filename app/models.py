@@ -523,6 +523,8 @@ class Review(TimestampMixin, Base):
     flag_reason: Mapped[str | None] = mapped_column(String(300))
     # Waiting for an administrator (app.services.review_checks): not public and not in the rating.
     held: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    # Last time the customer changed the stars or the text; shown publicly.
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Up to three photo URLs of the repaired device, added by the reviewer.
     photos: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
 
@@ -533,6 +535,31 @@ class Review(TimestampMixin, Base):
         Index("ix_reviews_technician_created", "technician_id", "created_at"),
         Index("ix_reviews_customer_id", "customer_id"),
         CheckConstraint("rating >= 1 AND rating <= 5", name="ck_review_rating_range"),
+    )
+
+
+class TechnicianComment(TimestampMixin, Base):
+    """A public comment on a technician's profile by any signed-in customer. No stars: only reviews
+    of finished repairs change the rating."""
+
+    __tablename__ = "technician_comments"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    technician_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("technician_profiles.id", ondelete="CASCADE"), nullable=False)
+    author_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    body: Mapped[str] = mapped_column(String(1000), nullable=False)
+    reply: Mapped[str | None] = mapped_column(String(2000))
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[ReviewStatus] = mapped_column(enum_type(ReviewStatus, "review_status"), nullable=False, default=ReviewStatus.VISIBLE)
+    flag_reason: Mapped[str | None] = mapped_column(String(300))
+    # Waiting for an administrator (app.services.comment_checks): only its author sees it.
+    held: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+
+    author: Mapped[User] = relationship(lazy="joined")
+    technician: Mapped[TechnicianProfile] = relationship(lazy="joined")
+
+    __table_args__ = (
+        Index("ix_technician_comments_technician_created", "technician_id", "created_at"),
+        Index("ix_technician_comments_author_id", "author_id"),
     )
 
 
