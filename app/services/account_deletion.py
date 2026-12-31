@@ -16,10 +16,16 @@ from sqlalchemy.orm import Session
 from app.core.enums import AccountStatus, NotificationKind, RequestStatus, UserRole
 from app.core.security import hash_password, utcnow
 from app.models import (
+    Device,
     EmailVerificationCode,
+    JobOffer,
+    JobPost,
     Notification,
+    OrganizationInvite,
+    OrganizationMember,
     PasswordResetToken,
     PushToken,
+    ReferralReward,
     RepairRequest,
     RequestPhoto,
     Review,
@@ -27,7 +33,9 @@ from app.models import (
     TechnicianProfile,
     User,
     UserSession,
+    WorkSample,
 )
+from app.services.businesses import OWNER
 from app.services.core import notify
 from app.services.settlement import close_request
 from app.services.two_factor import turn_off
@@ -43,6 +51,9 @@ class CannotDelete(Exception):
 def delete_account(db: Session, user: User) -> None:
     if user.role == UserRole.ADMIN:
         raise CannotDelete("Administrator accounts can't be deleted from the app. Ask another administrator.")
+    member = db.get(OrganizationMember, user.id)
+    if member is not None and member.role == OWNER:
+        raise CannotDelete("Close your business account first (Dashboard, Business), then delete your account.")
     now = utcnow()
     name = user.name
     tech = db.scalar(select(TechnicianProfile).where(TechnicianProfile.user_id == user.id))
@@ -63,6 +74,39 @@ def delete_account(db: Session, user: User) -> None:
             f"Repair {req.code} was cancelled",
             f"{name} closed their Koresha account, so this {req.device} repair was cancelled.",
         )
+
+    if member is not None:  # devices they registered for the business stay with its owner
+        owner = select(OrganizationMember.user_id).where(
+            OrganizationMember.organization_id == member.organization_id, OrganizationMember.role == OWNER
+        )
+        db.execute(
+            update(Device)
+            .where(Device.owner_id == user.id, Device.organization_id == member.organization_id)
+            .values(owner_id=owner.scalar_subquery())
+        )
+    # Posted problems, saved devices and invitations are only theirs, so they go completely.
+    posts = select(JobPost.id).where(JobPost.customer_id == user.id)
+    devices = select(Device.id).where(Device.owner_id == user.id)
+    db.execute(update(RepairRequest).where(RepairRequest.post_id.in_(posts)).values(post_id=None))
+    db.execute(update(RepairRequest).where(RepairRequest.device_id.in_(devices)).values(device_id=None))
+    db.execute(update(JobPost).where(JobPost.device_id.in_(devices)).values(device_id=None))
+    db.execute(delete(JobOffer).where(JobOffer.post_id.in_(posts)))
+    db.execute(delete(JobPost).where(JobPost.customer_id == user.id))
+    db.execute(delete(Device).where(Device.owner_id == user.id))
+    db.execute(delete(OrganizationMember).where(OrganizationMember.user_id == user.id))
+    db.execute(delete(OrganizationInvite).where(OrganizationInvite.email == user.email))
+    db.execute(update(User).where(User.referred_by_id == user.id).values(referred_by_id=None))
+    db.execute(
+        update(ReferralReward)
+        .where(ReferralReward.referrer_id == user.id, ReferralReward.status == "pending")
+        .values(status="rejected", reference="Account deleted", processed_at=now)
+    )
+    # Photos of their devices leave the technicians' public profiles.
+    own_repairs = select(RepairRequest.id).where(RepairRequest.customer_id == user.id)
+    db.execute(delete(WorkSample).where(WorkSample.request_id.in_(own_repairs)))
+    if tech:
+        db.execute(delete(WorkSample).where(WorkSample.technician_id == tech.id))
+        db.execute(delete(JobOffer).where(JobOffer.technician_id == tech.id, JobOffer.status != "chosen"))
 
     # Contact details they gave on their own requests.
     db.execute(
@@ -96,6 +140,7 @@ def delete_account(db: Session, user: User) -> None:
     user.password_hash = hash_password(secrets.token_urlsafe(32))  # nobody knows it
     user.preferences = {}
     turn_off(user)
+    user.referral_code = None
     user.email_verified_at = None
     user.status = AccountStatus.SUSPENDED  # can't sign in; hidden from the marketplace
     user.deleted_at = now

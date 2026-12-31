@@ -30,6 +30,7 @@ from app.services import two_factor
 from app.services.accounts import DEFAULT_PREFERENCES, SUPPORT_VIEW_AGENT, check_categories, create_technician_profile, split_name
 from app.services.core import announce_if_onboarded, apply_main_admin, log_activity, notify, notify_admins, user_out
 from app.services.email import EmailDeliveryError
+from app.services.referrals import referrer_of
 from app.services.reminders import format_when
 from app.services.verification import CodeCooldown, consume_code, issue_code, verify_code
 
@@ -141,6 +142,7 @@ def register(request: Request, response: Response, data: s.RegisterIn, db: DB):
         city=data.city,
         role=UserRole.TECHNICIAN if is_tech else UserRole.CUSTOMER,
         preferences=dict(DEFAULT_PREFERENCES),
+        referred_by_id=inviter.id if (inviter := referrer_of(db, data.referral_code)) else None,
     )
     db.add(user)
     db.flush()

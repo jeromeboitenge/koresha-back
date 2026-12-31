@@ -72,6 +72,8 @@ def refresh_technician_stats(db: Session, tech: TechnicianProfile, now: datetime
     minutes: list[float] = []
     answered = considered = 0
     for r in reqs:
+        if r.post_id is not None:
+            continue  # born from the technician's own offer: there was no request to answer
         created = aware(r.created_at)
         replied = first.get(r.id)
         if replied is not None:
@@ -101,7 +103,10 @@ def refresh_technician_stats(db: Session, tech: TechnicianProfile, now: datetime
         )
         lost = db.scalar(
             select(func.count(Dispute.id)).where(
-                Dispute.request_id.in_(job_ids), Dispute.outcome.in_((DisputeOutcome.REDO, DisputeOutcome.REFUND))
+                Dispute.request_id.in_(job_ids),
+                Dispute.outcome.in_((DisputeOutcome.REDO, DisputeOutcome.REFUND)),
+                # Honouring the warranty without being told to is good service, not a failure.
+                Dispute.accepted_by_technician.is_(False),
             )
         )
         incidents = (tech_cancels or 0) + (late_cancels or 0) + (lost or 0)

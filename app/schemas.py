@@ -92,6 +92,7 @@ class RegisterIn(Schema):
     specialties: list[str] = Field(default_factory=list, max_length=12)
     experience_years: int | None = Field(default=None, ge=0, le=60)
     bio: str | None = Field(default=None, max_length=2000)
+    referral_code: str | None = Field(default=None, max_length=32)
 
 
 class PushTokenIn(Schema):
@@ -134,6 +135,10 @@ class VerifyEmailIn(Schema):
 class PhotoIn(Schema):
     # data:image/jpeg;base64,... — the browser resizes before upload, so this stays small.
     image: str = Field(min_length=32, max_length=3_000_000)
+
+
+class RequestPhotoIn(PhotoIn):
+    stage: Literal["", "received", "returned"] = ""
 
 
 class LocationIn(Schema):
@@ -329,6 +334,10 @@ class TechnicianDetailOut(TechnicianCardOut):
     member_since: datetime
     warranty_days: int
     reviews: list[ReviewOut]
+    # What Koresha checked ("Identity match", ...), when, and until when it counts.
+    verified_checks: list[str] = []
+    verified_at: datetime | None = None
+    work_samples: list[WorkSampleOut] = []
 
 
 class PlatformStatsOut(Schema):
@@ -353,6 +362,8 @@ class RequestCreateIn(Schema):
     contact_name: Text160
     contact: str = Field(min_length=5, max_length=320)
     location: str | None = Field(default=None, max_length=160)
+    device_id: str | None = Field(default=None, max_length=36)
+    for_business: bool = False
 
 
 class RequestGroupIn(Schema):
@@ -367,6 +378,8 @@ class RequestGroupIn(Schema):
     contact_name: Text160
     contact: str = Field(min_length=5, max_length=320)
     location: str | None = Field(default=None, max_length=160)
+    device_id: str | None = Field(default=None, max_length=36)
+    for_business: bool = False
 
 
 class RequestUpdateOut(Schema):
@@ -407,6 +420,10 @@ class DisputeOut(Schema):
     technician_responded_at: datetime | None = None
     resolution_note: str
     resolved_at: datetime | None = None
+    accepted_by_technician: bool = False
+    redone_at: datetime | None = None
+    # When the technician must have answered, or finished the free repair.
+    due_at: datetime | None = None
     created_at: datetime
 
 
@@ -474,12 +491,68 @@ class PaymentOut(Schema):
 class RequestPhotoOut(Schema):
     id: str
     url: str
+    stage: str = ""
     by_technician: bool
+    created_at: datetime
+
+
+class PriceItemIn(Schema):
+    kind: Literal["labour", "part", "other"]
+    label: Text80
+    amount: float = Field(ge=0, le=100_000_000)
+    part_type: Literal["original", "compatible", "used"] | None = None
+
+    @model_validator(mode="after")
+    def parts_say_what_they_are(self):
+        if self.kind == "part" and self.part_type is None:
+            raise ValueError("Say whether each part is original, compatible or used")
+        return self
+
+
+class PriceItemOut(Schema):
+    kind: str
+    label: str
+    amount: float
+    part_type: str | None = None
+
+
+class HandoverOut(Schema):
+    received_at: datetime | None = None
+    returned_at: datetime | None = None
+    # What the next code confirms: "received" (by the technician), "returned" (to the customer) or nothing.
+    next: str | None = None
+    code: str | None = None  # only ever sent to the customer
+    locked: bool = False
+
+
+class HandoverIn(Schema):
+    code: str = Field(pattern=r"^\d{6}$")
+
+
+class WorkSampleIn(Schema):
+    before_photo_id: str = Field(max_length=36)
+    after_photo_id: str = Field(max_length=36)
+    caption: str = Field(default="", max_length=200)
+
+
+class WorkSampleAnswerIn(Schema):
+    agree: bool
+
+
+class WorkSampleOut(Schema):
+    id: str
+    before_url: str
+    after_url: str
+    caption: str
+    device: str
+    service: str
+    status: str
     created_at: datetime
 
 
 class QuoteOut(Schema):
     amount: float
+    items: list[PriceItemOut] = []
     note: str
     status: QuoteStatus
     sent_at: datetime
@@ -487,7 +560,9 @@ class QuoteOut(Schema):
 
 
 class QuoteIn(Schema):
-    amount: float = Field(gt=0, le=100_000_000)
+    # Either a single amount, or lines that add up to it.
+    amount: float | None = Field(default=None, gt=0, le=100_000_000)
+    items: list[PriceItemIn] = Field(default_factory=list, max_length=20)
     note: str = Field(default="", max_length=500)
 
 
@@ -515,6 +590,8 @@ class ReceiptOut(Schema):
     confirmed_at: datetime | None
     warranty_days: int
     warranty_until: datetime | None
+    items: list[PriceItemOut] = []
+    business_name_billed: str | None = None
 
 
 class RequestOut(Schema):
@@ -558,6 +635,11 @@ class RequestOut(Schema):
     group_id: str | None = None
     group_size: int = 1
     group_open: bool = False
+    price_items: list[PriceItemOut] = []
+    handover: HandoverOut = HandoverOut()
+    work_sample: WorkSampleOut | None = None
+    device_id: str | None = None
+    for_business: bool = False
 
 
 class RequestStatusIn(Schema):
@@ -712,6 +794,9 @@ class TechnicianSelfOut(TechnicianDetailOut):
     has_location: bool
     onboarding_complete: bool
     location_accuracy_m: float | None = None
+    verification_expires_at: datetime | None = None
+    renewal_requested_at: datetime | None = None
+    can_renew: bool = False
 
 
 class EarningsPoint(Schema):
@@ -909,10 +994,14 @@ class VerificationOut(Schema):
     longitude: float | None = None
     location_accuracy_m: float | None = None
     onboarding_complete: bool = False
+    expires_at: datetime | None = None
+    renewal_requested_at: datetime | None = None
 
 
 class VerificationDecisionIn(Schema):
     status: Literal["verified", "rejected", "pending"]
+    # Labels of the checks that were really done. Left out = all of them (older clients).
+    checks: list[str] | None = Field(default=None, max_length=10)
     note: str | None = Field(default=None, max_length=1000)
 
 
@@ -952,3 +1041,227 @@ class ActivityOut(Schema):
     detail: str
     tone: str
     created_at: datetime
+
+
+# --------------------------------------------------------- posted problems and offers
+
+
+class JobPostIn(Schema):
+    category: str = Field(min_length=1, max_length=100)
+    device: Text160
+    issue: str = Field(min_length=10, max_length=5000)
+    service_mode: ServiceMode
+    area: Text160
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    preferred_at: datetime | None = None
+    contact_name: Text160
+    contact: str = Field(min_length=5, max_length=320)
+    device_id: str | None = Field(default=None, max_length=36)
+    for_business: bool = False
+
+
+class JobOfferIn(QuoteIn):
+    message: str = Field(default="", max_length=1000)
+    ready_in: str = Field(default="", max_length=80)
+    warranty_days: int = Field(ge=0, le=730)
+
+
+class JobOfferOut(Schema):
+    id: str
+    technician_id: str
+    technician_name: str
+    technician_avatar: str | None
+    rating: float
+    review_count: int
+    completed_jobs: int
+    trust_level: str
+    distance_km: float | None = None
+    amount: float
+    items: list[PriceItemOut] = []
+    message: str
+    ready_in: str
+    warranty_days: int
+    status: str
+    created_at: datetime
+
+
+class JobPostPhotoOut(Schema):
+    id: str
+    url: str
+
+
+class JobPostOut(Schema):
+    id: str
+    code: str
+    category: str
+    device: str
+    issue: str
+    service_mode: ServiceMode
+    area: str
+    preferred_at: datetime | None
+    photos: list[JobPostPhotoOut] = []
+    status: str
+    expires_at: datetime
+    created_at: datetime
+    customer_name: str  # first name only for technicians
+    offer_count: int
+    # The customer sees every offer; a technician sees only their own.
+    offers: list[JobOfferOut] = []
+    distance_km: float | None = None
+    request_id: str | None = None  # the repair that came out of it
+
+
+# ---------------------------------------------------------------- devices and businesses
+
+
+class DeviceIn(Schema):
+    name: Text160
+    category: str | None = Field(default=None, max_length=100)
+    serial: str = Field(default="", max_length=80)
+    notes: str = Field(default="", max_length=500)
+    for_business: bool = False
+    # Save the device of a past repair, which becomes its first history entry.
+    request_id: str | None = Field(default=None, max_length=36)
+
+
+class DeviceUpdateIn(Schema):
+    name: Text160 | None = None
+    category: str | None = Field(default=None, max_length=100)
+    serial: str | None = Field(default=None, max_length=80)
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class DeviceOut(Schema):
+    id: str
+    name: str
+    category: str | None
+    serial: str
+    notes: str
+    for_business: bool
+    mine: bool
+    repairs: int
+    spent: float
+    last_repair_at: datetime | None = None
+    warranty_until: datetime | None = None
+    created_at: datetime
+
+
+class DeviceRepairOut(Schema):
+    request_id: str
+    code: str
+    service: str
+    technician_name: str
+    technician_id: str
+    status: RequestStatus
+    amount: float
+    created_at: datetime
+    completed_at: datetime | None
+    warranty_until: datetime | None
+    mine: bool  # only the person who asked for the repair can open it from their dashboard
+
+
+class DeviceDetailOut(DeviceOut):
+    history: list[DeviceRepairOut]
+
+
+class BusinessIn(Schema):
+    name: Text160
+    tin: str | None = Field(default=None, pattern=r"^\d{9}$", description="Rwandan TIN: 9 digits")
+    address: str = Field(default="", max_length=240)
+
+
+class BusinessInviteIn(Schema):
+    email: Email
+
+
+class BusinessMemberOut(Schema):
+    user_id: str
+    name: str
+    email: str
+    role: str
+    joined_at: datetime
+
+
+class BusinessInviteOut(Schema):
+    id: str
+    business_name: str
+    email: str
+    created_at: datetime
+
+
+class BusinessOut(Schema):
+    id: str
+    name: str
+    tin: str | None
+    address: str
+    role: str
+    members: list[BusinessMemberOut] = []
+    invites: list[BusinessInviteOut] = []
+
+
+class BusinessPageOut(Schema):
+    business: BusinessOut | None = None
+    # Invitations sent to me, waiting for my answer.
+    received: list[BusinessInviteOut] = []
+
+
+class StatementLine(Schema):
+    request_id: str
+    code: str
+    receipt_number: str
+    completed_at: datetime
+    device: str
+    service: str
+    technician_name: str
+    requested_by: str
+    amount: float
+    paid_online: bool
+
+
+class BusinessStatementOut(Schema):
+    number: str
+    month: str
+    business_name: str
+    tin: str | None
+    address: str
+    currency: str
+    lines: list[StatementLine]
+    total: float
+    open_repairs: int
+
+
+# ---------------------------------------------------------------------------- referrals
+
+
+class ReferralGuestOut(Schema):
+    name: str  # first name only
+    joined_at: datetime
+    status: str  # joined, checking, rewarded, not_rewarded
+
+
+class ReferralsOut(Schema):
+    code: str
+    reward: float  # 0 = invitations earn nothing at the moment
+    earned: float
+    guests: list[ReferralGuestOut]
+
+
+class ReferralRewardOut(Schema):
+    id: str
+    referrer_name: str
+    referrer_email: str
+    referrer_phone: str | None
+    guest_name: str
+    guest_role: UserRole
+    request_code: str | None
+    amount: float
+    status: str
+    reference: str | None
+    created_at: datetime
+    processed_at: datetime | None
+
+
+class ReferralDecisionIn(Schema):
+    status: Literal["sent", "rejected"]
+    reference: str = Field(default="", max_length=160)

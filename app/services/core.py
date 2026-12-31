@@ -5,14 +5,15 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable, Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TypeVar
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, noload
 
 from app import schemas as s
+from app.core.config import get_settings
 from app.core.enums import (
     AccountStatus,
     ActivityTone,
@@ -39,10 +40,12 @@ from app.models import (
     TechnicianProfile,
     TechnicianService,
     User,
+    WorkSample,
 )
-from app.services import currency
+from app.services import currency, handover
 from app.services.availability import working_hours
 from app.services.notify_email import PendingEmail, queue_email
+from app.services.pricing import items_out
 from app.services.push import PendingPush, queue_push
 from app.services.ranking import badges
 from app.services.samples import bookable, is_sample
@@ -303,6 +306,12 @@ def technician_detail(db: Session, tech: TechnicianProfile, review_limit: int = 
         .order_by(Review.created_at.desc())
         .limit(review_limit)
     ).all()
+    samples = db.scalars(
+        select(WorkSample)
+        .where(WorkSample.technician_id == tech.id, WorkSample.status == "approved")
+        .order_by(WorkSample.created_at.desc())
+        .limit(12)
+    ).all()
     return dict(
         **_card_fields(tech),
         trust=trust_of(tech),
@@ -316,6 +325,29 @@ def technician_detail(db: Session, tech: TechnicianProfile, review_limit: int = 
         warranty_days=tech.warranty_days,
         working_hours=working_hours(tech),
         reviews=[review_out(r) for r in reviews],
+        verified_checks=passed_checks(tech),
+        verified_at=tech.verified_at if passed_checks(tech) else None,
+        work_samples=[work_sample_out(w) for w in samples],
+    )
+
+
+def passed_checks(tech: TechnicianProfile) -> list[str]:
+    """The checks behind the badge. Sample profiles on the live site were never checked."""
+    if tech.verification_status != VerificationStatus.VERIFIED or not bookable(tech.user):
+        return []
+    return [c["label"] for c in tech.verification_checks or [] if c.get("passed")]
+
+
+def work_sample_out(w: WorkSample) -> s.WorkSampleOut:
+    return s.WorkSampleOut(
+        id=str(w.id),
+        before_url=w.before_url,
+        after_url=w.after_url,
+        caption=w.caption,
+        device=w.request.device,
+        service=w.request.service_name,
+        status=w.status,
+        created_at=w.created_at,
     )
 
 
@@ -356,6 +388,11 @@ def requests_out(db: Session, reqs: list[RepairRequest], viewer: User) -> list[s
     if ids:
         for u in db.scalars(select(RequestUpdate).where(RequestUpdate.request_id.in_(ids)).order_by(RequestUpdate.created_at.desc())):
             updates.setdefault(u.request_id, []).append(u)
+    samples = (
+        {w.request_id: w for w in db.scalars(select(WorkSample).where(WorkSample.request_id.in_(ids)).options(noload(WorkSample.request)))}
+        if ids
+        else {}
+    )
     group_ids = {r.group_id for r in reqs if r.group_id}
     groups: dict[uuid.UUID, list[RequestStatus]] = {}
     if group_ids:
@@ -366,6 +403,17 @@ def requests_out(db: Session, reqs: list[RepairRequest], viewer: User) -> list[s
         item = _request_out(
             r, viewer, r.id in reviewed, conversations.get(r.id), latest.get(r.id), payments.get(r.id), updates.get(r.id, [])
         )
+        if (w := samples.get(r.id)) is not None:
+            item.work_sample = s.WorkSampleOut(
+                id=str(w.id),
+                before_url=w.before_url,
+                after_url=w.after_url,
+                caption=w.caption,
+                device=r.device,
+                service=r.service_name,
+                status=w.status,
+                created_at=w.created_at,
+            )
         if r.group_id:
             statuses = groups.get(r.group_id, [])
             item.group_id = str(r.group_id)
@@ -390,8 +438,24 @@ def can_open_dispute(req: RepairRequest, latest: Dispute | None) -> bool:
         return False
     if req.confirmed_at is None:
         return True
+    # A free second repair near the end of the warranty can still be reported for a week.
+    if latest is not None and latest.redone_at is not None and utcnow() - aware(latest.redone_at) < REDO_GRACE:
+        return True
     until = req.warranty_until
     return until is not None and utcnow() < aware(until)
+
+
+REDO_GRACE = timedelta(days=7)
+
+
+def claim_due_at(d: Dispute) -> datetime | None:
+    """When the technician must have acted: answered an open report, or finished the free repair."""
+    settings = get_settings()
+    if d.status == DisputeStatus.OPEN and d.technician_responded_at is None:
+        return aware(d.created_at) + timedelta(hours=settings.claim_answer_hours)
+    if d.outcome == DisputeOutcome.REDO and d.redone_at is None and d.resolved_at is not None:
+        return aware(d.resolved_at) + timedelta(days=settings.claim_redo_days)
+    return None
 
 
 def payment_out(p: Payment) -> s.PaymentOut:
@@ -437,6 +501,9 @@ def dispute_out(d: Dispute) -> s.DisputeOut:
         technician_responded_at=d.technician_responded_at,
         resolution_note=d.resolution_note,
         resolved_at=d.resolved_at,
+        accepted_by_technician=d.accepted_by_technician,
+        redone_at=d.redone_at,
+        due_at=claim_due_at(d),
         created_at=d.created_at,
     )
 
@@ -491,12 +558,40 @@ def _request_out(
         quote=quote_out(req),
         warranty_until=req.warranty_until,
         photos=[
-            s.RequestPhotoOut(id=str(p.id), url=p.url, by_technician=p.author_id == req.technician.user_id, created_at=p.created_at)
+            s.RequestPhotoOut(
+                id=str(p.id), url=p.url, stage=p.stage, by_technician=p.author_id == req.technician.user_id, created_at=p.created_at
+            )
             for p in req.photos
         ],
         dispute=dispute_out(dispute) if dispute else None,
         can_dispute=viewer.id == req.customer_id and can_open_dispute(req, dispute),
         payment=payment_out(payment) if payment else None,
+        price_items=items_out(req.price_items),
+        handover=handover_out(req, viewer, dispute),
+        device_id=str(req.device_id) if req.device_id and viewer.id == req.customer_id else None,
+        for_business=req.organization_id is not None,
+    )
+
+
+def redo_due(dispute: Dispute | None) -> bool:
+    return dispute is not None and dispute.outcome == DisputeOutcome.REDO and dispute.redone_at is None
+
+
+def latest_dispute(db: Session, req: RepairRequest) -> Dispute | None:
+    return db.scalar(select(Dispute).where(Dispute.request_id == req.id).order_by(Dispute.created_at.desc(), Dispute.number.desc()))
+
+
+def handover_out(req: RepairRequest, viewer: User, dispute: Dispute | None) -> s.HandoverOut:
+    """Only the customer ever receives the code; the technician has to ask for it in person."""
+    stage = handover.next_stage(req, redo_due(dispute))
+    locked = stage is not None and handover.is_locked(req)
+    show = stage is not None and not locked and viewer.id == req.customer_id
+    return s.HandoverOut(
+        received_at=req.received_at,
+        returned_at=req.returned_at,
+        next=stage,
+        code=handover.code_for(req, stage) if show and stage else None,
+        locked=locked,
     )
 
 
@@ -505,6 +600,7 @@ def quote_out(req: RepairRequest) -> s.QuoteOut | None:
         return None
     return s.QuoteOut(
         amount=dollars(req.quote_cents),
+        items=items_out(req.quote_items),
         note=req.quote_note,
         status=req.quote_status,
         sent_at=req.quote_sent_at,

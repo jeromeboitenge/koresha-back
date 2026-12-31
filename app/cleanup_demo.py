@@ -24,14 +24,21 @@ from app.models import (
     ActivityEvent,
     Appointment,
     Conversation,
+    Device,
     Dispute,
     EmailVerificationCode,
+    JobOffer,
+    JobPost,
     Message,
     Notification,
+    Organization,
+    OrganizationInvite,
+    OrganizationMember,
     PasswordResetToken,
     Payment,
     Payout,
     PushToken,
+    ReferralReward,
     RefreshToken,
     RepairRequest,
     Report,
@@ -43,6 +50,7 @@ from app.models import (
     TechnicianService,
     User,
     UserSession,
+    WorkSample,
 )
 from app.services.core import recalculate_rating
 from app.services.email import UNDELIVERABLE_DOMAINS
@@ -131,6 +139,27 @@ def _demo_activity(plan: Plan):
     )
 
 
+def _delete_customer_extras(db: Session, users, techs) -> None:
+    """Posted problems, saved devices and businesses of demo accounts."""
+    posts = select(JobPost.id).where(JobPost.customer_id.in_(users))
+    db.execute(delete(JobOffer).where(or_(JobOffer.post_id.in_(posts), JobOffer.technician_id.in_(techs))))
+    db.execute(delete(JobPost).where(JobPost.customer_id.in_(users)))
+    owned = list(
+        db.scalars(
+            select(OrganizationMember.organization_id).where(OrganizationMember.user_id.in_(users), OrganizationMember.role == "owner")
+        )
+    )
+    for model in (RepairRequest, JobPost, Device):
+        db.execute(update(model).where(model.organization_id.in_(owned)).values(organization_id=None))
+    db.execute(delete(OrganizationInvite).where(OrganizationInvite.organization_id.in_(owned)))
+    db.execute(delete(OrganizationMember).where(or_(OrganizationMember.user_id.in_(users), OrganizationMember.organization_id.in_(owned))))
+    db.execute(delete(Organization).where(Organization.id.in_(owned)))
+    devices = select(Device.id).where(Device.owner_id.in_(users))
+    db.execute(update(RepairRequest).where(RepairRequest.device_id.in_(devices)).values(device_id=None))
+    db.execute(update(JobPost).where(JobPost.device_id.in_(devices)).values(device_id=None))
+    db.execute(delete(Device).where(Device.owner_id.in_(users)))
+
+
 def apply_plan(db: Session, plan: Plan) -> None:
     """Delete in dependency order (explicitly, so it works whether or not the database cascades)."""
     if not plan.users:
@@ -148,7 +177,12 @@ def apply_plan(db: Session, plan: Plan) -> None:
     db.execute(update(Dispute).where(Dispute.resolved_by_id.in_(users)).values(resolved_by_id=None))
     db.execute(delete(RequestUpdate).where(RequestUpdate.request_id.in_(reqs)))
     db.execute(delete(RequestPhoto).where(or_(RequestPhoto.request_id.in_(reqs), RequestPhoto.author_id.in_(users))))
+    db.execute(delete(WorkSample).where(or_(WorkSample.request_id.in_(reqs), WorkSample.technician_id.in_(techs))))
+    db.execute(delete(ReferralReward).where(or_(ReferralReward.referrer_id.in_(users), ReferralReward.referred_id.in_(users))))
+    db.execute(update(ReferralReward).where(ReferralReward.request_id.in_(reqs)).values(request_id=None))
+    db.execute(update(User).where(User.referred_by_id.in_(users)).values(referred_by_id=None))
     db.execute(delete(RepairRequest).where(RepairRequest.id.in_(reqs)))
+    _delete_customer_extras(db, users, techs)
     db.execute(delete(SavedTechnician).where(or_(SavedTechnician.customer_id.in_(users), SavedTechnician.technician_id.in_(techs))))
     db.execute(delete(Payout).where(Payout.technician_id.in_(techs)))
     db.execute(delete(TechnicianService).where(TechnicianService.technician_id.in_(techs)))

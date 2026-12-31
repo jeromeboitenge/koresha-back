@@ -634,3 +634,21 @@ All optional, set as environment variables in Render:
 
 Changing `SECRET_KEY` makes everyone's authenticator codes stop working (recovery codes still work), so
 change it before people start using two-factor sign-in.
+
+## Posts, claims, verification and invitations
+
+All optional; the defaults work.
+
+- `JOB_POST_DAYS` (default `7`): how long a posted problem accepts offers from technicians.
+- `CLAIM_ANSWER_HOURS` (default `48`) and `CLAIM_REDO_DAYS` (default `7`): how long a technician has to answer a
+  reported problem, then to finish the free second repair. Administrators are told when a deadline is missed.
+- `VERIFICATION_VALID_DAYS` (default `365`): technicians are checked again after this long. They are reminded 30 days
+  before. Technicians verified before this existed keep their badge for at least 60 days after the update.
+- `REFERRAL_REWARD_RWF` (default `0` = off): what someone earns when a person they invited finishes a first repair.
+  Nothing is sent automatically: check each reward in the admin dashboard, send it with Mobile Money, then record the
+  reference.
+
+Changing `SECRET_KEY` also changes the handover codes of open repairs; customers simply see the new ones.
+
+The monthly statement of a business account is a summary, not a tax invoice (Rwanda's EBM invoices come from your
+own EBM system).

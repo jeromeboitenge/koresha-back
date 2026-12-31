@@ -33,6 +33,16 @@ class Settings(BaseSettings):
     payout_change_hold_hours: int = 24
     # Hold reviews that look fake until an administrator checks them (app.services.review_checks).
     review_checks_enabled: bool = True
+    # A posted problem stays open to offers this long.
+    job_post_days: int = 7
+    # Reported problems: how long the technician has to answer, then to repair again, before
+    # administrators are told.
+    claim_answer_hours: int = 48
+    claim_redo_days: int = 7
+    # Technicians are checked again after this many days (app.services.renewals).
+    verification_valid_days: int = 365
+    # Paid to someone whose guest finishes a first repair, in RWF. 0 = invitations earn nothing.
+    referral_reward_rwf: int = 0
     # Administrators must turn on two-factor sign-in before using the admin tools.
     require_admin_two_factor: bool = False
     # Seeded @demo.koresha accounts share a public password. In production they can't sign in

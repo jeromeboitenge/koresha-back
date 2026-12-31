@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from app import schemas as s
 from app.core.config import get_settings
 from app.core.deps import DB, CurrentTechnician, parse_uuid
-from app.core.enums import DisputeOutcome, DisputeStatus, NotificationKind, PaymentStatus, PayoutStatus, RequestStatus
+from app.core.enums import DisputeOutcome, DisputeStatus, NotificationKind, PaymentStatus, PayoutStatus, RequestStatus, VerificationStatus
 from app.core.security import aware, utcnow
 from app.models import Dispute, Payment, Payout, RepairRequest, TechnicianProfile, TechnicianService
 from app.services import payments
@@ -26,6 +26,7 @@ from app.services.core import (
 )
 from app.services.media import MediaUploadError, parse_photo, store_profile_photo
 from app.services.reminders import format_when
+from app.services.renewals import REMIND_BEFORE
 
 router = APIRouter(prefix="/technician/me", tags=["technician workspace"])
 
@@ -44,7 +45,37 @@ def _self_out(db: DB, tech: TechnicianProfile) -> s.TechnicianSelfOut:
         has_location=tech.has_location,
         onboarding_complete=tech.onboarding_complete,
         location_accuracy_m=tech.location_accuracy_m,
+        verification_expires_at=tech.verification_expires_at,
+        renewal_requested_at=tech.renewal_requested_at,
+        can_renew=_can_renew(tech),
     )
+
+
+def _can_renew(tech: TechnicianProfile) -> bool:
+    return (
+        tech.verification_status == VerificationStatus.VERIFIED
+        and tech.renewal_requested_at is None
+        and tech.verification_expires_at is not None
+        and aware(tech.verification_expires_at) <= utcnow() + REMIND_BEFORE
+    )
+
+
+@router.post("/verification/renew", response_model=s.TechnicianSelfOut)
+def request_renewal(tech: CurrentTechnician, db: DB):
+    """Ask for next year's check while the badge is still valid, so it never disappears."""
+    if not _can_renew(tech):
+        raise HTTPException(status.HTTP_409_CONFLICT, "You can renew during the last 30 days of your verification")
+    tech.renewal_requested_at = tech.verification_submitted_at = utcnow()
+    notify_admins(
+        db,
+        NotificationKind.VERIFICATION,
+        "Verification to renew",
+        f"{tech.user.name} asked for their yearly check.",
+        "/admin/dashboard?section=verifications",
+    )
+    db.commit()
+    db.refresh(tech)
+    return _self_out(db, tech)
 
 
 @router.get("", response_model=s.TechnicianSelfOut)
@@ -222,12 +253,13 @@ def _earnings(db: DB, tech: TechnicianProfile) -> s.EarningsOut:
             RepairRequest.technician_id == tech.id, RepairRequest.status == RequestStatus.COMPLETED, RepairRequest.completed_at.is_not(None)
         )
     ).all()
-    # Refunded jobs don't count; jobs under an open dispute are held until an administrator decides.
+    # Refunded jobs don't count; jobs under an open dispute, or waiting
+    # for a free second repair, are held until that is settled.
     disputes = db.execute(
-        select(Dispute.request_id, Dispute.status, Dispute.outcome).where(Dispute.request_id.in_([r.id for r in rows]))
+        select(Dispute.request_id, Dispute.status, Dispute.outcome, Dispute.redone_at).where(Dispute.request_id.in_([r.id for r in rows]))
     ).all()
     refunded = {d.request_id for d in disputes if d.outcome == DisputeOutcome.REFUND}
-    held = {d.request_id for d in disputes if d.status == DisputeStatus.OPEN}
+    held = {d.request_id for d in disputes if d.status == DisputeStatus.OPEN or (d.outcome == DisputeOutcome.REDO and d.redone_at is None)}
     kept = [r for r in rows if r.id not in refunded]
     now = utcnow()
     jobs = [(aware(r.completed_at), _net(r.estimate_cents)) for r in kept]

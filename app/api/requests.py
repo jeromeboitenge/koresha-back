@@ -9,6 +9,7 @@ from app.core.deps import DB, CurrentUser, VerifiedCustomer, parse_uuid
 from app.core.enums import (
     AccountStatus,
     ActivityTone,
+    DisputeOutcome,
     DisputeStatus,
     NotificationKind,
     PaymentStatus,
@@ -23,6 +24,7 @@ from app.models import (
     Conversation,
     Dispute,
     Message,
+    Organization,
     RepairRequest,
     RequestPhoto,
     RequestUpdate,
@@ -31,21 +33,27 @@ from app.models import (
     TechnicianProfile,
     TechnicianService,
     User,
+    WorkSample,
 )
-from app.services import currency
+from app.services import currency, handover
+from app.services.businesses import owned_organization_id, request_links
 from app.services.core import (
     cents,
     dollars,
+    latest_dispute,
     log_activity,
     notify,
     notify_admins,
     recalculate_rating,
+    redo_due,
     request_out,
     requests_out,
     review_out,
     with_unique_number,
 )
 from app.services.media import MediaUploadError, parse_photo, store_request_photo
+from app.services.pricing import items_out, total_and_items
+from app.services.referrals import reward_first_repair
 from app.services.reminders import format_when, is_urgent, request_details
 from app.services.review_checks import reason_to_hold
 from app.services.samples import ensure_bookable
@@ -131,6 +139,7 @@ def _open_request(
     group_id: uuid.UUID | None = None,
 ) -> RepairRequest:
     """Create one request with its first update, conversation and notification (no commit)."""
+    device_id, organization_id = request_links(db, user, data.device_id, data.for_business)
     req = with_unique_number(
         db,
         RepairRequest,
@@ -150,6 +159,8 @@ def _open_request(
             contact=data.contact,
             estimate_cents=service.price_cents if service else 0,
             group_id=group_id,
+            device_id=device_id,
+            organization_id=organization_id,
         ),
     )
     db.add(
@@ -376,9 +387,11 @@ def change_status(request_id: str, data: s.RequestStatusIn, user: CurrentUser, d
         req.accepted_at = now
         if data.estimate is not None:
             req.estimate_cents = cents(data.estimate)
+            req.price_items = []
     elif data.status == RequestStatus.COMPLETED:
         req.completed_at = now
-        req.warranty_days = req.technician.warranty_days
+        if req.warranty_days is None:  # a warranty promised in an accepted offer is kept
+            req.warranty_days = req.technician.warranty_days
         req.technician.completed_jobs += 1
     elif data.status == RequestStatus.CANCELLED:
         req.cancelled_at = now
@@ -464,9 +477,19 @@ def post_progress(request_id: str, data: s.RequestProgressIn, user: CurrentUser,
     return request_out(db, req, user)
 
 
+def _photo_stage(db: DB, req: RepairRequest, stage: str) -> str:
+    """Condition photos are evidence, so each kind is only accepted around its own handover."""
+    if stage == handover.RETURNED and req.received_at is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Record that the device was received first")
+    open_repair = req.status in (RequestStatus.ACCEPTED, RequestStatus.IN_PROGRESS)
+    if stage == handover.RECEIVED and not open_repair and not redo_due(latest_dispute(db, req)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Arrival photos can only be added while the repair is open")
+    return stage
+
+
 @router.post("/{request_id}/photos", response_model=s.RequestOut, status_code=status.HTTP_201_CREATED)
 @limiter.limit("30/hour")
-def add_photo(request: Request, request_id: str, data: s.PhotoIn, user: CurrentUser, db: DB):
+def add_photo(request: Request, request_id: str, data: s.RequestPhotoIn, user: CurrentUser, db: DB):
     """The customer or the technician adds a photo of the device (what's broken, then the repair)."""
     req = load_request(db, request_id, user, lock=True)
     is_customer = req.customer_id == user.id
@@ -477,7 +500,7 @@ def add_photo(request: Request, request_id: str, data: s.PhotoIn, user: CurrentU
     if len(req.photos) >= MAX_PHOTOS:
         raise HTTPException(status.HTTP_409_CONFLICT, f"A request can have up to {MAX_PHOTOS} photos")
     photo = parse_photo(data.image)
-    record = RequestPhoto(request_id=req.id, author_id=user.id, url="")
+    record = RequestPhoto(request_id=req.id, author_id=user.id, url="", stage=_photo_stage(db, req, data.stage))
     db.add(record)
     db.flush()
     try:
@@ -501,6 +524,8 @@ def delete_photo(request_id: str, photo_id: str, user: CurrentUser, db: DB):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Photo not found")
     if photo.author_id != user.id and user.role != UserRole.ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "You can only remove your own photos")
+    if photo.stage and req.received_at is not None and user.role != UserRole.ADMIN:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Condition photos stay with the repair as proof")
     db.delete(photo)
     db.commit()
     db.refresh(req)
@@ -522,7 +547,7 @@ def send_quote(request_id: str, data: s.QuoteIn, user: CurrentUser, db: DB):
     if req.status not in QUOTABLE:
         raise HTTPException(status.HTTP_409_CONFLICT, "Quotes can only be sent on open repairs")
     _ensure_price_open(db, req)
-    req.quote_cents = cents(data.amount)
+    req.quote_cents, req.quote_items = total_and_items(data.amount, data.items)
     req.quote_note = data.note.strip()
     req.quote_status = QuoteStatus.PENDING
     req.quote_sent_at = utcnow()
@@ -562,6 +587,7 @@ def respond_to_quote(request_id: str, data: s.QuoteResponseIn, user: VerifiedCus
     req.quote_responded_at = utcnow()
     if data.accept:
         req.estimate_cents = req.quote_cents
+        req.price_items = list(req.quote_items or [])
         _close_siblings(db, req, user)
     verb = "accepted" if data.accept else "declined"
     db.add(RequestUpdate(request_id=req.id, author_id=user.id, text=f"You {verb} the quote of {price}."))
@@ -580,7 +606,11 @@ def respond_to_quote(request_id: str, data: s.QuoteResponseIn, user: VerifiedCus
 
 @router.get("/{request_id}/receipt", response_model=s.ReceiptOut)
 def receipt(request_id: str, user: CurrentUser, db: DB):
-    req = load_request(db, request_id, user)
+    req = db.get(RepairRequest, parse_uuid(request_id, "Request"))
+    # The owner of a business may also read the receipts of repairs its staff ordered.
+    if req is None or not (can_view(req, user) or (req.organization_id and req.organization_id == owned_organization_id(db, user))):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
+    organization = db.get(Organization, req.organization_id) if req.organization_id else None
     if req.status != RequestStatus.COMPLETED or req.completed_at is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "A receipt is available once the repair is completed")
     tech = req.technician
@@ -604,6 +634,8 @@ def receipt(request_id: str, user: CurrentUser, db: DB):
         confirmed_at=req.confirmed_at,
         warranty_days=req.warranty_days or 0,
         warranty_until=req.warranty_until,
+        items=items_out(req.price_items),
+        business_name_billed=organization.name if organization else None,
     )
 
 
@@ -619,6 +651,12 @@ def confirm_completion(request_id: str, user: VerifiedCustomer, db: DB):
         raise HTTPException(status.HTTP_409_CONFLICT, "Withdraw your problem report first, or wait for Koresha's decision")
     if req.confirmed_at is None:
         req.confirmed_at = utcnow()
+        # Confirming also says that a free second repair turned out well.
+        for redo in db.scalars(
+            select(Dispute).where(Dispute.request_id == req.id, Dispute.outcome == DisputeOutcome.REDO, Dispute.redone_at.is_(None))
+        ).unique():
+            redo.redone_at = req.confirmed_at
+        reward_first_repair(db, req)
         db.add(RequestUpdate(request_id=req.id, author_id=user.id, text="You confirmed the repair is complete."))
         notify(
             db,
@@ -679,3 +717,132 @@ def review_request(request_id: str, data: s.ReviewCreateIn, user: VerifiedCustom
     db.commit()
     db.refresh(review)
     return review_out(review)
+
+
+# ------------------------------------------------------------------ handing the device over
+
+
+@router.post("/{request_id}/handover", response_model=s.RequestOut)
+@limiter.limit("30/hour")
+def confirm_handover(request: Request, request_id: str, data: s.HandoverIn, user: CurrentUser, db: DB):
+    """The technician types the code the customer shows them: first when receiving the device, then when
+    giving it back. It proves they were together and records who has the device."""
+    req = load_request(db, request_id, user, lock=True)
+    if req.technician.user_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the assigned technician can enter the code")
+    stage = handover.next_stage(req, redo_due(latest_dispute(db, req)))
+    if stage is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "There is no handover to confirm on this repair")
+    if handover.is_locked(req):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Too many wrong codes. Ask the customer to create a new one.")
+    if not handover.check_code(req, stage, data.code):
+        left = handover.MAX_FAILURES - req.code_failures
+        db.commit()  # keep the count of wrong tries
+        hint = f"{left} {'try' if left == 1 else 'tries'} left" if left > 0 else "Ask the customer to create a new one"
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"That code isn't right. {hint}.")
+    now = utcnow()
+    if stage == handover.RECEIVED:
+        req.received_at = now
+        text, title = f"{user.first_name} received the {req.device}.", f"{user.first_name} has your {req.device}"
+        detail = f"Received on {format_when(now)}. You'll get a second code for when you take it back."
+    else:
+        req.returned_at = now
+        text, title = f"The {req.device} was returned to the customer.", f"You have your {req.device} back"
+        detail = f"Returned on {format_when(now)}. If that isn't true, contact Koresha right away."
+    db.add(RequestUpdate(request_id=req.id, author_id=user.id, text=text))
+    notify(db, req.customer_id, NotificationKind.REQUEST, title, detail, "/customer/dashboard?section=requests")
+    db.commit()
+    db.refresh(req)
+    return request_out(db, req, user)
+
+
+@router.post("/{request_id}/handover/new-code", response_model=s.RequestOut)
+@limiter.limit("10/hour")
+def renew_handover_code(request: Request, request_id: str, user: VerifiedCustomer, db: DB):
+    """Replace the code, for example after someone else saw it or after too many wrong tries."""
+    req = load_request(db, request_id, user, lock=True)
+    if handover.next_stage(req, redo_due(latest_dispute(db, req))) is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "There is no handover to confirm on this repair")
+    handover.new_code(req)
+    db.commit()
+    db.refresh(req)
+    return request_out(db, req, user)
+
+
+# --------------------------------------------------------------------------- proof of work
+
+
+def _work_sample(db: DB, req: RepairRequest) -> WorkSample | None:
+    return db.scalar(select(WorkSample).where(WorkSample.request_id == req.id))
+
+
+@router.post("/{request_id}/work-sample", response_model=s.RequestOut, status_code=status.HTTP_201_CREATED)
+def propose_work_sample(request_id: str, data: s.WorkSampleIn, user: CurrentUser, db: DB):
+    """The technician asks to show this repair on their profile. Nothing is public until the customer agrees."""
+    req = load_request(db, request_id, user, lock=True)
+    if req.technician.user_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the assigned technician can do this")
+    if req.status != RequestStatus.COMPLETED:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Finish the repair first")
+    if _work_sample(db, req) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "You already asked about this repair")
+    urls = {str(p.id): p.url for p in req.photos}
+    before, after = urls.get(data.before_photo_id), urls.get(data.after_photo_id)
+    if before is None or after is None or data.before_photo_id == data.after_photo_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Choose two different photos of this repair")
+    db.add(WorkSample(request_id=req.id, technician_id=req.technician_id, before_url=before, after_url=after, caption=data.caption.strip()))
+    notify(
+        db,
+        req.customer_id,
+        NotificationKind.REQUEST,
+        f"{user.first_name} would like to show your repair",
+        f"May they publish the before and after photos of your {req.device}? Your name isn't shown.",
+        "/customer/dashboard?section=requests",
+    )
+    db.commit()
+    db.refresh(req)
+    return request_out(db, req, user)
+
+
+@router.post("/{request_id}/work-sample/answer", response_model=s.RequestOut)
+def answer_work_sample(request_id: str, data: s.WorkSampleAnswerIn, user: VerifiedCustomer, db: DB):
+    """The customer agrees or refuses, and may change their mind at any time."""
+    req = load_request(db, request_id, user, lock=True)
+    sample = _work_sample(db, req)
+    if sample is None or req.customer_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Nothing to answer on this repair")
+    if sample.status == "hidden":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Koresha removed these photos")
+    agreed = data.agree and sample.status != "approved"
+    sample.status = "approved" if data.agree else "declined"
+    if agreed:
+        notify(
+            db,
+            req.technician.user_id,
+            NotificationKind.REQUEST,
+            f"{user.first_name} agreed to show {req.code}",
+            f"The photos of the {req.device} are now on your public profile.",
+            "/technician/dashboard?section=jobs",
+        )
+    db.commit()
+    db.refresh(req)
+    return request_out(db, req, user)
+
+
+@router.delete("/{request_id}/work-sample", response_model=s.RequestOut)
+def remove_work_sample(request_id: str, user: CurrentUser, db: DB):
+    """The technician takes it off their profile; an administrator hides it for good."""
+    req = load_request(db, request_id, user, lock=True)
+    sample = _work_sample(db, req)
+    if sample is None or (user.role != UserRole.ADMIN and req.technician.user_id != user.id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "There are no published photos for this repair")
+    if user.role == UserRole.ADMIN:
+        sample.status = "hidden"
+    elif sample.status in ("declined", "hidden"):
+        # Deleting it would let the technician ask again after a refusal.
+        raise HTTPException(status.HTTP_409_CONFLICT, "These photos aren't public")
+    else:
+        db.delete(sample)
+    db.commit()
+    db.refresh(req)
+    return request_out(db, req, user)
