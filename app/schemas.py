@@ -255,6 +255,25 @@ class ReviewOut(Schema):
     technician_id: str
     technician_name: str
     status: ReviewStatus
+    edited_at: datetime | None = None
+
+
+class CommentIn(Schema):
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=1000)]
+
+
+class CommentOut(Schema):
+    id: str
+    author: str
+    author_initials: str
+    repaired: bool  # the author had a repair completed by this technician
+    body: str
+    reply: str | None
+    created_at: datetime
+    technician_id: str
+    technician_name: str
+    status: ReviewStatus
+    held: bool
 
 
 class TechnicianCardOut(Schema):
@@ -1020,7 +1039,7 @@ class AdminRequestOut(Schema):
 
 class ModerationItemOut(Schema):
     id: str
-    kind: Literal["review", "report"]
+    kind: Literal["review", "comment", "report"]
     author: str
     target: str
     rating: int | None

@@ -259,6 +259,7 @@ def review_out(review: Review) -> s.ReviewOut:
         technician_id=review.technician.slug,
         technician_name=review.technician.user.name,
         status=review.status,
+        edited_at=review.edited_at,
     )
 
 

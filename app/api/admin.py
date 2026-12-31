@@ -31,6 +31,7 @@ from app.models import (
     Report,
     Review,
     ServiceCategory,
+    TechnicianComment,
     TechnicianProfile,
     User,
     UserSession,
@@ -121,8 +122,10 @@ def stats(_: AdminUser, db: DB):
         s.CategoryShare(category=k, label=names.get(k, k), requests=v) for k, v in sorted(by_cat.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
 
-    open_moderation = count(select(func.count(Review.id)).where(Review.status == ReviewStatus.FLAGGED)) + count(
-        select(func.count(Report.id)).where(Report.status == ReportStatus.OPEN)
+    open_moderation = (
+        count(select(func.count(Review.id)).where(Review.status == ReviewStatus.FLAGGED))
+        + count(select(func.count(TechnicianComment.id)).where(TechnicianComment.status == ReviewStatus.FLAGGED))
+        + count(select(func.count(Report.id)).where(Report.status == ReportStatus.OPEN))
     )
     listed = [t for t in techs if t.status == AccountStatus.ACTIVE and t.verification_status != VerificationStatus.REJECTED]
     return s.AdminStatsOut(
@@ -472,31 +475,47 @@ def list_requests(
 
 @router.get("/moderation", response_model=list[s.ModerationItemOut])
 def moderation_queue(_: AdminUser, db: DB):
-    items = [
-        s.ModerationItemOut(
-            id=f"review:{r.id}",
-            kind="review",
-            author=r.customer.name,
-            target=r.technician.user.name,
-            rating=r.rating,
-            reason=f"Flagged: {r.flag_reason or 'needs review'}",
-            excerpt=r.comment,
-            created_at=r.updated_at,
-        )
-        for r in db.scalars(select(Review).where(Review.status == ReviewStatus.FLAGGED)).unique().all()
-    ] + [
-        s.ModerationItemOut(
-            id=f"report:{r.id}",
-            kind="report",
-            author=r.reporter.name,
-            target=r.target,
-            rating=None,
-            reason=r.reason,
-            excerpt=r.details,
-            created_at=r.created_at,
-        )
-        for r in db.scalars(select(Report).where(Report.status == ReportStatus.OPEN)).unique().all()
-    ]
+    items = (
+        [
+            s.ModerationItemOut(
+                id=f"review:{r.id}",
+                kind="review",
+                author=r.customer.name,
+                target=r.technician.user.name,
+                rating=r.rating,
+                reason=f"Flagged: {r.flag_reason or 'needs review'}",
+                excerpt=r.comment,
+                created_at=r.updated_at,
+            )
+            for r in db.scalars(select(Review).where(Review.status == ReviewStatus.FLAGGED)).unique().all()
+        ]
+        + [
+            s.ModerationItemOut(
+                id=f"comment:{c.id}",
+                kind="comment",
+                author=c.author.name,
+                target=c.technician.user.name,
+                rating=None,
+                reason=c.flag_reason or "Needs checking",
+                excerpt=c.body,
+                created_at=c.updated_at,
+            )
+            for c in db.scalars(select(TechnicianComment).where(TechnicianComment.status == ReviewStatus.FLAGGED)).unique().all()
+        ]
+        + [
+            s.ModerationItemOut(
+                id=f"report:{r.id}",
+                kind="report",
+                author=r.reporter.name,
+                target=r.target,
+                rating=None,
+                reason=r.reason,
+                excerpt=r.details,
+                created_at=r.created_at,
+            )
+            for r in db.scalars(select(Report).where(Report.status == ReportStatus.OPEN)).unique().all()
+        ]
+    )
     return sorted(items, key=lambda i: aware(i.created_at), reverse=True)
 
 
@@ -522,6 +541,22 @@ def moderate(item_id: str, data: s.ModerationActionIn, admin: AdminUser, db: DB)
             ActivityTone.BRAND,
             admin.id,
         )
+    elif kind == "comment":
+        comment = db.get(TechnicianComment, parse_uuid(raw_id, "Comment"))
+        if comment is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Comment not found")
+        if data.action not in ("approve", "hide"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Comments can be approved or hidden")
+        approved, about = data.action == "approve", comment.technician.user.name
+        if comment.held:  # the author was told it would be checked, so tell them the result
+            title = "Your comment is published" if approved else "Your comment wasn't published"
+            detail = f"Your comment on {about}'s profile is now public." if approved else "It doesn't follow the Koresha terms."
+            notify(db, comment.author_id, NotificationKind.REVIEW, title, detail, f"/technicians/{comment.technician.slug}#comments")
+        comment.held = False
+        comment.status = ReviewStatus.VISIBLE if approved else ReviewStatus.HIDDEN
+        message = "Comment is public" if approved else "Comment hidden from the profile"
+        detail = f"{admin.name}: {message.lower()} on {about}."
+        log_activity(db, f"comment.{data.action}", "Comment moderated", detail, ActivityTone.BRAND, admin.id)
     elif kind == "report":
         report = db.get(Report, parse_uuid(raw_id, "Report"))
         if report is None:

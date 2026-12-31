@@ -46,6 +46,7 @@ from app.models import (
     RequestUpdate,
     Review,
     SavedTechnician,
+    TechnicianComment,
     TechnicianProfile,
     TechnicianService,
     User,
@@ -116,6 +117,9 @@ def build_plan(db: Session) -> Plan:
         "messages": count(Message, Message.conversation_id.in_(plan.conversations)),
         "appointments": count(Appointment, Appointment.request_id.in_(plan.requests)),
         "reviews": count(Review, reviews),
+        "comments": count(
+            TechnicianComment, or_(TechnicianComment.author_id.in_(plan.users), TechnicianComment.technician_id.in_(plan.technicians))
+        ),
         "notifications": count(Notification, Notification.user_id.in_(plan.users)),
         "payouts": count(Payout, Payout.technician_id.in_(plan.technicians)),
         "services": count(TechnicianService, TechnicianService.technician_id.in_(plan.technicians)),
@@ -170,6 +174,7 @@ def apply_plan(db: Session, plan: Plan) -> None:
     db.execute(delete(Conversation).where(Conversation.id.in_(convs)))
     db.execute(update(Report).where(Report.request_id.in_(reqs)).values(request_id=None))
     db.execute(delete(Report).where(Report.reporter_id.in_(users)))
+    db.execute(delete(TechnicianComment).where(or_(TechnicianComment.author_id.in_(users), TechnicianComment.technician_id.in_(techs))))
     db.execute(delete(Review).where(or_(Review.customer_id.in_(users), Review.technician_id.in_(techs), Review.request_id.in_(reqs))))
     db.execute(delete(Appointment).where(Appointment.request_id.in_(reqs)))
     db.execute(delete(Payment).where(or_(Payment.request_id.in_(reqs), Payment.customer_id.in_(users))))

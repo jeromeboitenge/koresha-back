@@ -29,6 +29,10 @@ def _phone(user: User) -> str:
     return re.sub(r"\D", "", user.phone or "")[-9:]
 
 
+def same_phone(a: User, b: User) -> bool:
+    return len(_phone(a)) == 9 and _phone(a) == _phone(b)
+
+
 def _addresses(db: Session, user: User) -> set[str]:
     rows = db.execute(
         select(UserSession.ip_address, UserSession.user_agent).where(
@@ -42,7 +46,7 @@ def suspicious_signs(db: Session, req: RepairRequest) -> list[tuple[int, str]]:
     """(weight, what an administrator reads) for each sign found on this repair."""
     customer, technician = req.customer, req.technician.user
     signs = []
-    if len(_phone(customer)) == 9 and _phone(customer) == _phone(technician):
+    if same_phone(customer, technician):
         signs.append((3, "customer and technician have the same phone number"))
     if _addresses(db, customer) & _addresses(db, technician):
         signs.append((1, "both signed in from the same internet address"))

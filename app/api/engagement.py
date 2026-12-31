@@ -528,14 +528,24 @@ def delete_review_photo(review_id: str, index: int, user: CurrentUser, db: DB):
 
 
 @router.post("/reviews/{review_id}/flag", response_model=s.Ok)
-def flag_review(review_id: str, data: s.FlagIn, user: CurrentUser, db: DB):
-    review = _own_received_review(db, review_id, user)
+@limiter.limit("20/hour")
+def flag_review(request: Request, review_id: str, data: s.FlagIn, user: VerifiedUser, db: DB):
+    """Anyone signed in can report a review. It stays public until an administrator decides."""
+    review = db.get(Review, parse_uuid(review_id, "Review"))
+    if review is None or review.held or review.status == ReviewStatus.HIDDEN:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Review not found")
+    if review.customer_id == user.id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This is your own review. You can change it instead.")
     if review.status == ReviewStatus.VISIBLE:
         review.status = ReviewStatus.FLAGGED
         review.flag_reason = data.reason
         log_activity(db, "review.flagged", "Review flagged", f"{user.name} flagged a review: {data.reason}", ActivityTone.RED, user.id)
         notify_admins(
-            db, NotificationKind.SYSTEM, "Flagged review", f"Review on {user.name}: {data.reason}", "/admin/dashboard?section=moderation"
+            db,
+            NotificationKind.SYSTEM,
+            "Flagged review",
+            f"Review on {review.technician.user.name}: {data.reason}",
+            "/admin/dashboard?section=moderation",
         )
         db.commit()
     return s.Ok(message="Review sent to moderation")

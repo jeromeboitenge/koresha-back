@@ -30,6 +30,7 @@ from app.models import (
     RequestPhoto,
     Review,
     SavedTechnician,
+    TechnicianComment,
     TechnicianProfile,
     User,
     UserSession,
@@ -115,6 +116,7 @@ def delete_account(db: Session, user: User) -> None:
     for model, column in (
         (Notification, Notification.user_id),
         (SavedTechnician, SavedTechnician.customer_id),
+        (TechnicianComment, TechnicianComment.author_id),
         (EmailVerificationCode, EmailVerificationCode.user_id),
         (PasswordResetToken, PasswordResetToken.user_id),
         (PushToken, PushToken.user_id),
